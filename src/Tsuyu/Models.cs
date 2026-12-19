@@ -41,6 +41,8 @@ public sealed class BookmarkAgentMeta
     public bool AutoClassified { get; set; }
     public string Summary { get; set; } = "";
     public string? LastReviewed { get; set; }
+    public string? ContentKind { get; set; }
+    public JsonObject? Extracted { get; set; }
 }
 
 public sealed class Bookmark
@@ -55,6 +57,8 @@ public sealed class Bookmark
     public string CollectionId { get; set; } = "unsorted";
     public List<string> Tags { get; set; } = [];
     public string Type { get; set; } = "link";
+    public string Source { get; set; } = "web";
+    public string? FileKind { get; set; }
     public string Cover { get; set; } = "";
     public string Favicon { get; set; } = "";
     public bool Favorite { get; set; }
@@ -79,6 +83,8 @@ public sealed class BookmarkIndexEntry
     public string CollectionId { get; set; } = "unsorted";
     public List<string> Tags { get; set; } = [];
     public string Type { get; set; } = "link";
+    public string Source { get; set; } = "web";
+    public string? FileKind { get; set; }
     public string Cover { get; set; } = "";
     public string? ThumbnailPath { get; set; }
     public string Favicon { get; set; } = "";
@@ -145,8 +151,11 @@ public static class Models
 {
     public const int SchemaVersion = 1;
 
-    private static readonly HashSet<string> ValidTypes =
-        ["link", "article", "image", "video", "document", "audio"];
+    private static readonly HashSet<string> ValidTypes = new(StringComparer.OrdinalIgnoreCase)
+        { "link", "article", "image", "video", "document", "audio", "note", "file" };
+
+    public static bool IsValidType(string? type) =>
+        !string.IsNullOrWhiteSpace(type) && ValidTypes.Contains(type);
 
     private static readonly HashSet<string> TrackingParams = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -162,9 +171,20 @@ public static class Models
         return $"{prefix}_{ts}_{hex}";
     }
 
-    public static string HashUrl(string url) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(url)))[..16];
+    public static string HashUrl(string? url) =>
+        string.IsNullOrWhiteSpace(url)
+            ? ""
+            : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(url)))[..16];
 
+    /// <summary>
+    /// Configuración por defecto de la bóveda. Los campos de <c>agent.llm</c> son:
+    /// <c>provider</c> (<c>openai_compatible</c>, <c>ollama</c> o <c>none</c>),
+    /// <c>baseUrl</c> (endpoint OpenAI-compatible terminado en <c>/v1</c>),
+    /// <c>model</c>, <c>apiKeyEnv</c> (nombre de variable de entorno para la clave),
+    /// <c>apiKey</c> (opcional) y <c>temperature</c>.
+    /// Pueden sobrescribirse en runtime mediante <c>TSUYU_LLM_PROVIDER</c>,
+    /// <c>TSUYU_LLM_BASE_URL</c>, <c>TSUYU_LLM_MODEL</c> y <c>TSUYU_LLM_API_KEY</c>.
+    /// </summary>
     public static JsonObject DefaultConfig() => JsonNode.Parse("""
         {
           "version": 1,
@@ -292,10 +312,35 @@ public static class Models
 
     public static string ExtractDomain(string? url)
     {
-        if (!Uri.TryCreate(NormalizeUrl(url), UriKind.Absolute, out var uri))
+        var norm = NormalizeUrl(url);
+        if (string.IsNullOrEmpty(norm)) return "";
+        if (!Uri.TryCreate(norm, UriKind.Absolute, out var uri))
             return "";
         var host = uri.Host.ToLowerInvariant();
         return host.StartsWith("www.") ? host[4..] : host;
+    }
+
+    public static string InferSourceFromUrl(string? url, string? type = null)
+    {
+        if (string.Equals(type, "note", StringComparison.OrdinalIgnoreCase)) return "note";
+        if (string.Equals(type, "file", StringComparison.OrdinalIgnoreCase)) return "file";
+        if (string.IsNullOrWhiteSpace(url)) return "note";
+
+        var domain = ExtractDomain(url);
+        if (string.IsNullOrEmpty(domain)) return "web";
+
+        static bool MatchesDomain(string host, params string[] targets) =>
+            targets.Any(t =>
+                host.Equals(t, StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith("." + t, StringComparison.OrdinalIgnoreCase));
+
+        if (MatchesDomain(domain, "instagram.com", "instagr.am")) return "instagram";
+        if (MatchesDomain(domain, "tiktok.com", "vm.tiktok.com")) return "tiktok";
+        if (MatchesDomain(domain, "x.com", "twitter.com", "t.co")) return "x";
+        if (MatchesDomain(domain, "youtube.com", "youtu.be")) return "youtube";
+        if (MatchesDomain(domain, "reddit.com", "redd.it")) return "reddit";
+        if (MatchesDomain(domain, "github.com")) return "github";
+        return "web";
     }
 
     public static List<string> NormalizeTags(IEnumerable<string>? tags)
@@ -345,7 +390,10 @@ public static class Models
         var norm = NormalizeUrl(url);
         var domain = ExtractDomain(norm);
         var ts = string.IsNullOrWhiteSpace(created) ? NowIso() : created!;
-        var resolvedType = !string.IsNullOrWhiteSpace(type) && ValidTypes.Contains(type!) ? type! : InferTypeFromUrl(norm);
+        var resolvedType = IsValidType(type)
+            ? type!.ToLowerInvariant()
+            : (string.IsNullOrWhiteSpace(norm) ? "note" : InferTypeFromUrl(norm));
+        var resolvedSource = InferSourceFromUrl(norm, resolvedType);
         return new Bookmark
         {
             Id = GenerateId("bm"),
@@ -358,6 +406,7 @@ public static class Models
             CollectionId = string.IsNullOrWhiteSpace(collectionId) ? "unsorted" : collectionId.Trim(),
             Tags = NormalizeTags(tags),
             Type = resolvedType,
+            Source = resolvedSource,
             Cover = (cover ?? "").Trim(),
             Favicon = string.IsNullOrWhiteSpace(favicon)
                 ? (string.IsNullOrEmpty(domain) ? "" : $"https://www.google.com/s2/favicons?domain={domain}&sz=64")
@@ -379,6 +428,8 @@ public static class Models
         CollectionId = string.IsNullOrEmpty(bm.CollectionId) ? "unsorted" : bm.CollectionId,
         Tags = [.. bm.Tags],
         Type = string.IsNullOrEmpty(bm.Type) ? "link" : bm.Type,
+        Source = string.IsNullOrEmpty(bm.Source) ? InferSourceFromUrl(bm.Url, bm.Type) : bm.Source,
+        FileKind = bm.FileKind,
         Cover = bm.Cover,
         ThumbnailPath = bm.ThumbnailPath,
         Favicon = bm.Favicon,
@@ -460,6 +511,8 @@ public static class Models
         var terms = new List<string>();
         var tags = new List<string>();
         var types = new List<string>();
+        var sources = new List<string>();
+        var fileKinds = new List<string>();
         var domains = new List<string>();
         var cols = new List<string>();
         var flags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -479,6 +532,10 @@ public static class Models
                 {
                     case "tag": tags.Add(val); break;
                     case "type": types.Add(val); break;
+                    case "source":
+                    case "src": sources.Add(val); break;
+                    case "file":
+                    case "filekind": fileKinds.Add(val); break;
                     case "domain":
                     case "site": domains.Add(val); break;
                     case "collection":
@@ -517,6 +574,8 @@ public static class Models
             var itemTags = item.Tags.Select(t => t.ToLowerInvariant()).ToHashSet();
             if (tags.Count > 0 && !tags.All(itemTags.Contains)) continue;
             if (types.Count > 0 && !types.Contains(item.Type.ToLowerInvariant())) continue;
+            if (sources.Count > 0 && !sources.Contains((item.Source ?? "").ToLowerInvariant())) continue;
+            if (fileKinds.Count > 0 && !fileKinds.Contains((item.FileKind ?? "").ToLowerInvariant())) continue;
             if (domains.Count > 0 && !domains.Any(d => item.Domain.Contains(d, StringComparison.OrdinalIgnoreCase))) continue;
             if (cols.Count > 0 && !cols.Contains(item.CollectionId.ToLowerInvariant())) continue;
 

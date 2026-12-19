@@ -30,15 +30,15 @@ public static class McpServer
           },
           {
             "name": "tsuyu_add",
-            "description": "Save a URL bookmark to the private GitHub repository, with optional metadata fetch, Markdown snapshot, and agentic auto-organization.",
+            "description": "Save a URL bookmark or pure note (empty url) to the private GitHub repository, with optional metadata fetch, Markdown snapshot, and agentic auto-organization.",
             "inputSchema": {
               "type": "object",
-              "required": ["url"],
               "properties": {
                 "url": { "type": "string" },
                 "title": { "type": "string" },
                 "excerpt": { "type": "string" },
                 "note": { "type": "string" },
+                "type": { "type": "string" },
                 "collection": { "type": "string" },
                 "tags": { "type": "array", "items": { "type": "string" } },
                 "favorite": { "type": "boolean", "default": false },
@@ -191,26 +191,39 @@ public static class McpServer
 
                 case "tsuyu_add":
                 {
-                    var url = args["url"]?.GetValue<string>() ?? throw new ArgumentException("Missing url");
+                    var url = args["url"]?.GetValue<string>()?.Trim() ?? "";
+                    var titleArg = args["title"]?.GetValue<string>()?.Trim();
+                    var noteArg = args["note"]?.GetValue<string>()?.Trim();
+                    if (string.IsNullOrEmpty(url) && string.IsNullOrEmpty(titleArg) && string.IsNullOrEmpty(noteArg))
+                        throw new ArgumentException("Missing url (or title/note for a pure note)");
+
                     bool snap = args["snapshot"]?.GetValue<bool>() ?? false;
-                    var meta = await MetadataFetcher.FetchAsync(url, snap, ct);
+                    var meta = string.IsNullOrEmpty(url)
+                        ? new PageMetadata()
+                        : await MetadataFetcher.FetchAsync(url, snap, ct);
                     var tags = args["tags"] is JsonArray ta ? ta.Select(x => x?.GetValue<string>() ?? "").ToList() : new List<string>();
-                    var bm = Models.MakeBookmark(url, args["title"]?.GetValue<string>() ?? meta.Title,
-                        args["excerpt"]?.GetValue<string>() ?? meta.Excerpt, args["note"]?.GetValue<string>(),
-                        args["collection"]?.GetValue<string>() ?? "unsorted", tags, meta.Type, meta.Cover, meta.Favicon,
-                        args["favorite"]?.GetValue<bool>() ?? false);
+                    var bm = Models.MakeBookmark(
+                        url,
+                        title: titleArg ?? meta.Title,
+                        excerpt: args["excerpt"]?.GetValue<string>() ?? meta.Excerpt,
+                        note: noteArg,
+                        collectionId: args["collection"]?.GetValue<string>() ?? "unsorted",
+                        tags: tags,
+                        type: args["type"]?.GetValue<string>() ?? (string.IsNullOrEmpty(url) ? "note" : meta.Type),
+                        cover: meta.Cover,
+                        favicon: meta.Favicon,
+                        favorite: args["favorite"]?.GetValue<bool>() ?? false);
                     if (args["autoOrganize"]?.GetValue<bool>() ?? true)
                     {
                         var cfg = await st.GetConfigAsync(ct);
                         var cols = await st.GetCollectionsAsync(ct);
                         var allTags = (await st.GetIndexAsync(ct)).SelectMany(i => i.Tags).Distinct().ToList();
                         var sugg = await AgentEngine.OrganizeBookmarkAsync(bm, cols, allTags, cfg, ct);
-                        if (string.IsNullOrEmpty(args["collection"]?.GetValue<string>())) bm.CollectionId = sugg.CollectionId;
-                        bm.Tags = Models.NormalizeTags(bm.Tags.Concat(sugg.Tags));
-                        bm.Agent.AutoTagged = true;
-                        bm.Agent.AutoClassified = true;
-                        bm.Agent.Summary = sugg.Summary;
-                        bm.Agent.LastReviewed = Models.NowIso();
+                        var explicitCol = args["collection"]?.GetValue<string>();
+                        var explicitType = args["type"]?.GetValue<string>();
+                        AgentEngine.ApplyOrganize(bm, sugg);
+                        if (!string.IsNullOrWhiteSpace(explicitCol)) bm.CollectionId = explicitCol;
+                        if (!string.IsNullOrWhiteSpace(explicitType)) bm.Type = explicitType;
                     }
                     Dictionary<string, string>? snapshots = null;
                     if (snap && !string.IsNullOrWhiteSpace(meta.SnapshotMarkdown))
