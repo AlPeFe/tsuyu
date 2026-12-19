@@ -7,27 +7,70 @@ const API_KEY_STORAGE = "tsuyu_api_key_v1";
 const STATE_CACHE_KEY = "tsuyu_state_cache_v1";
 let isQuickSaving = false;
 let busyCount = 0;
+let bgPending = 0;
+let bgLabel = "";
+let eventSource = null;
 const busyLabels = [];
+
+function renderBusyUi(lastOk = true) {
+  const totalActive = busyCount > 0 || bgPending > 0;
+  $("topProgress").classList.toggle("active", totalActive);
+  if (busyCount > 0) {
+    $("busyText").textContent = busyLabels[busyLabels.length - 1] || "trabajando…";
+    $("busyBadge").hidden = false;
+    setLed("busy");
+  } else if (bgPending > 0) {
+    const suffix = bgLabel ? `: ${bgLabel}` : "";
+    $("busyText").textContent = `2º plano (${bgPending})${suffix}`;
+    $("busyBadge").hidden = false;
+    setLed("busy");
+  } else {
+    $("busyBadge").hidden = true;
+    setLed(lastOk ? "ok" : "err");
+  }
+}
 
 function startBusy(label = "trabajando…") {
   busyCount++;
   busyLabels.push(label);
-  $("topProgress").classList.add("active");
-  $("busyText").textContent = label;
-  $("busyBadge").hidden = false;
-  setLed("busy");
+  renderBusyUi(true);
 }
 
 function endBusy(ok = true) {
   busyCount = Math.max(0, busyCount - 1);
   busyLabels.pop();
-  if (busyCount === 0) {
-    $("topProgress").classList.remove("active");
-    $("busyBadge").hidden = true;
-    setLed(ok ? "ok" : "err");
-  } else {
-    $("busyText").textContent = busyLabels[busyLabels.length - 1] || "trabajando…";
-  }
+  renderBusyUi(ok);
+}
+
+function connectEvents() {
+  if (eventSource) { try { eventSource.close(); } catch {} eventSource = null; }
+  const key = getApiKey();
+  const url = key ? `/api/events?key=${encodeURIComponent(key)}` : "/api/events";
+  try {
+    eventSource = new EventSource(url);
+    eventSource.onmessage = async (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "queue") {
+          bgPending = Number(msg.pending || 0);
+          bgLabel = msg.label || "";
+          renderBusyUi(true);
+        } else if (msg.type === "state_updated") {
+          const data = await api("/api/state", { silent: true });
+          applyStateData(data);
+          try { localStorage.setItem(STATE_CACHE_KEY, JSON.stringify(data)); } catch {}
+          if (state.selected && msg.bookmarkId && state.selected.id === msg.bookmarkId) {
+            const fresh = await api(`/api/bookmarks/${encodeURIComponent(msg.bookmarkId)}?includeSnapshot=true`, { silent: true });
+            state.selected = fresh;
+            state.selectedSnapshot = fresh.snapshotMarkdown || null;
+            renderInspector();
+          }
+        } else if (msg.type === "error") {
+          toast(`sync en 2º plano: ${msg.message || "error"}`, 4500);
+        }
+      } catch {}
+    };
+  } catch {}
 }
 
 async function withButtonBusy(btn, busyText, fn) {
@@ -91,14 +134,14 @@ function setLed(mode) {
   led.className = `led ${mode === "err" ? "err" : mode === "busy" ? "busy" : ""}`;
 }
 
-async function api(path, { method = "GET", body = null, label = null } = {}) {
+async function api(path, { method = "GET", body = null, label = null, silent = false } = {}) {
   const headers = {};
   const key = getApiKey();
   if (key) headers.Authorization = `Bearer ${key}`;
   if (body !== null) headers["Content-Type"] = "application/json";
 
   const opLabel = label || (method === "GET" ? "cargando…" : "guardando…");
-  startBusy(opLabel);
+  if (!silent) startBusy(opLabel);
   let ok = false;
   try {
     const resp = await fetch(path, {
@@ -120,7 +163,7 @@ async function api(path, { method = "GET", body = null, label = null } = {}) {
     ok = true;
     return data;
   } finally {
-    endBusy(ok);
+    if (!silent) endBusy(ok);
   }
 }
 
@@ -143,12 +186,8 @@ async function saveUiPref(patch) {
   state.config.ui = { ...(state.config.ui || {}), ...patch };
   applyThemeAndUi();
   try {
-    setLed("busy");
-    await api("/api/config", { method: "PUT", body: state.config });
-    toast("configuración guardada en GitHub (.tsuyu/config.json)");
-    setLed("ok");
+    await api("/api/config?async=true", { method: "PUT", body: state.config, silent: true });
   } catch (err) {
-    setLed("err");
     toast(`error: ${err.message}`);
   }
 }
@@ -228,7 +267,8 @@ async function syncState(forceRemote = false) {
       .then((r) => (r.ok ? r.json() : null))
       .then((h) => { if (h) state.encoderConfigured = Boolean(h.encoderConfigured); })
       .catch(() => {});
-    setLed("ok");
+    if (!eventSource) connectEvents();
+    renderBusyUi(true);
   } catch (err) {
     setLed("err");
     $("repoHeader").textContent = `sin conexión (${err.message})`;
@@ -566,11 +606,12 @@ function renderInspector() {
       note: $("iNote").value,
       favorite: $("iFav").checked,
       highlights: bm.highlights || [],
+      async: true,
     };
-    const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: payload, label: "guardando cambios…" });
+    const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: payload, label: "guardando…" });
     state.selected = res.bookmark;
     upsertBookmarkInUi(res.bookmark, res.commit?.commitSha);
-    toast(`guardado (${res.commit.commitSha.slice(0, 7)})`);
+    toast("guardado (sincronizando en 2º plano)");
     renderInspector();
   });
 
@@ -578,7 +619,7 @@ function renderInspector() {
     const text = $("iNewHl").value.trim();
     if (!text) return;
     bm.highlights = [...(bm.highlights || []), { id: `hl_${Date.now()}`, text, note: "", color: "#f4d35e", created: new Date().toISOString() }];
-    const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { highlights: bm.highlights }, label: "guardando destacado…" });
+    const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { highlights: bm.highlights, async: true }, label: "guardando destacado…" });
     state.selected = res.bookmark;
     upsertBookmarkInUi(res.bookmark, res.commit?.commitSha);
     renderInspector();
@@ -587,7 +628,7 @@ function renderInspector() {
   for (const b of $("inspector").querySelectorAll("[data-del-hl]")) {
     b.onclick = () => withButtonBusy(b, "…", async () => {
       bm.highlights = (bm.highlights || []).filter((h) => h.id !== b.dataset.delHl);
-      const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { highlights: bm.highlights }, label: "actualizando…" });
+      const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { highlights: bm.highlights, async: true }, label: "actualizando…" });
       state.selected = res.bookmark;
       upsertBookmarkInUi(res.bookmark, res.commit?.commitSha);
       renderInspector();
@@ -595,22 +636,22 @@ function renderInspector() {
   }
 
   if ($("btnTrash")) $("btnTrash").onclick = () => withButtonBusy($("btnTrash"), "moviendo…", async () => {
-    await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "DELETE", label: "moviendo a papelera…" });
+    await api(`/api/bookmarks/${encodeURIComponent(bm.id)}?async=true`, { method: "DELETE", label: "moviendo a papelera…" });
     closeInspector();
     await syncState();
     toast("movido a papelera");
   });
   if ($("btnRestore")) $("btnRestore").onclick = () => withButtonBusy($("btnRestore"), "restaurando…", async () => {
-    await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { trashed: false }, label: "restaurando…" });
+    await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { trashed: false, async: true }, label: "restaurando…" });
     await syncState();
     openInspector(bm.id);
     toast("restaurado");
   });
   if ($("btnDelPerm")) $("btnDelPerm").onclick = () => withButtonBusy($("btnDelPerm"), "borrando…", async () => {
-    await api(`/api/bookmarks/${encodeURIComponent(bm.id)}?permanent=true`, { method: "DELETE", label: "borrando definitivo…" });
+    await api(`/api/bookmarks/${encodeURIComponent(bm.id)}?permanent=true&async=true`, { method: "DELETE", label: "borrando…" });
     closeInspector();
     await syncState();
-    toast("borrado definitivamente");
+    toast("borrado");
   });
 }
 
@@ -639,6 +680,7 @@ function openApiKeyModal(notice = "") {
   $("mSave").onclick = async () => {
     setApiKey($("kVal").value);
     closeModal();
+    connectEvents();
     await syncState();
     flushPendingShare();
   };
@@ -753,7 +795,7 @@ async function quickSaveFromBar() {
   try {
     const res = await api("/api/bookmarks", {
       method: "POST",
-      label: isPureNote ? "guardando nota…" : "leyendo enlace + ONNX…",
+      label: "añadiendo…",
       body: {
         url,
         title: isPureNote ? (leftover.length > 72 ? leftover.slice(0, 72) + "…" : leftover) : (leftover || undefined),
@@ -763,6 +805,7 @@ async function quickSaveFromBar() {
         autoOrganize: true,
         fetchMetadata: !isPureNote,
         saveSnapshot: !isPureNote,
+        async: true,
         source: "quick-add",
       },
     });
@@ -770,8 +813,7 @@ async function quickSaveFromBar() {
     closePopovers();
     const bm = res.bookmark || {};
     upsertBookmarkInUi(bm, res.commit?.commitSha);
-    const tagPreview = (bm.tags || []).slice(0, 3).map((t) => `#${t}`).join(" ");
-    toast(`${res.updated ? "actualizado" : "guardado"} en ${bm.collectionId || "unsorted"}${tagPreview ? ` · ${tagPreview}` : ""}`);
+    toast(res.queued ? "añadido · clasificando y sincronizando en 2º plano" : `guardado en ${bm.collectionId || "unsorted"}`);
   } catch (err) {
     toast(`error: ${err.message}`);
   } finally {
@@ -838,7 +880,7 @@ function openAddModal(prefill = null) {
     const isPureNote = !url;
     const res = await api("/api/bookmarks", {
       method: "POST",
-      label: isPureNote ? "guardando nota…" : "leyendo enlace + ONNX…",
+      label: "añadiendo…",
       body: {
         url,
         title: title || undefined,
@@ -850,11 +892,12 @@ function openAddModal(prefill = null) {
         autoOrganize: $("aAuto").checked,
         saveSnapshot: isPureNote ? false : $("aSnap").checked,
         fetchMetadata: !isPureNote,
+        async: true,
         source: data.source || "web",
       },
     });
     upsertBookmarkInUi(res.bookmark, res.commit?.commitSha);
-    toast(`${res.updated ? "actualizado" : "guardado"} en ${res.bookmark?.collectionId || "unsorted"} (${res.commit.commitSha.slice(0, 7)})`);
+    toast(res.queued ? "añadido · clasificando y sincronizando en 2º plano" : `guardado en ${res.bookmark?.collectionId || "unsorted"}`);
     closeModal();
   });
 }
@@ -879,7 +922,7 @@ function openNewColModal() {
     await api("/api/collections", {
       method: "POST",
       label: "creando colección…",
-      body: { id, title, icon: $("cIcon").value.trim().toUpperCase() || "ARC", pill: $("cPill").value, description: $("cDesc").value.trim() },
+      body: { id, title, icon: $("cIcon").value.trim().toUpperCase() || "ARC", pill: $("cPill").value, description: $("cDesc").value.trim(), async: true },
     });
     toast(`colección "${title}" creada`);
     closeModal();
@@ -934,9 +977,9 @@ function openConfigModal() {
   $("cfgSave").onclick = () => withButtonBusy($("cfgSave"), "guardando…", async () => {
     state.config.ui = { ...(state.config.ui || {}), theme: $("cfgTheme").value };
     state.config.extension = { ...(state.config.extension || {}), serverUrl: $("cfgDns").value.trim() };
-    await api("/api/config", { method: "PUT", body: state.config, label: "guardando configuración…" });
+    await api("/api/config?async=true", { method: "PUT", body: state.config, label: "guardando configuración…" });
     applyThemeAndUi();
-    toast("configuración guardada en GitHub");
+    toast("configuración guardada");
     closeModal();
   });
   $("cfgTriage").onclick = async () => {

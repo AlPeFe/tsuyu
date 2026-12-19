@@ -1,7 +1,9 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading.Channels;
 using Microsoft.Extensions.FileProviders;
 
 namespace Tsuyu;
@@ -86,7 +88,9 @@ public static class WebServer
                 var provided = auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
                     ? auth[7..].Trim()
                     : ctx.Request.Headers["X-Tsuyu-Key"].ToString().Trim();
-                if (string.IsNullOrEmpty(provided) && ctx.Request.Path.StartsWithSegments("/api/thumbnails"))
+                if (string.IsNullOrEmpty(provided) &&
+                    (ctx.Request.Path.StartsWithSegments("/api/thumbnails") ||
+                     ctx.Request.Path.StartsWithSegments("/api/events")))
                     provided = ctx.Request.Query["key"].ToString().Trim();
 
                 var a = Encoding.UTF8.GetBytes(provided);
@@ -111,6 +115,64 @@ public static class WebServer
             catch (Exception ex) { return Results.Json(new { error = ex.Message }, statusCode: 500); }
         }
 
+        // ---- In-memory vault cache + serialized write lock + background sync worker + SSE ----
+        var vaultLock = new SemaphoreSlim(1, 1);
+        JsonObject? cachedState = null;
+        DateTimeOffset cachedStateAt = DateTimeOffset.MinValue;
+        var bookmarkCache = new ConcurrentDictionary<string, Bookmark>(StringComparer.Ordinal);
+        var snapshotCache = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        var thumbnailCache = new ConcurrentDictionary<string, (byte[] Bytes, string Mime)>(StringComparer.Ordinal);
+        var cacheTtl = TimeSpan.FromMinutes(5);
+
+        var sseClients = new ConcurrentDictionary<Guid, Channel<string>>();
+        int pendingJobs = 0;
+        string activeJobLabel = "";
+
+        void BroadcastEvent(object payload)
+        {
+            var json = JsonSerializer.Serialize(payload, JsonDefaults.Compact);
+            foreach (var kv in sseClients)
+                kv.Value.Writer.TryWrite(json);
+        }
+
+        var jobQueue = Channel.CreateUnbounded<(string Label, Func<Task> Work)>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+            SingleWriter = false,
+        });
+
+        void EnqueueBackground(string label, Func<Task> work)
+        {
+            var count = Interlocked.Increment(ref pendingJobs);
+            if (string.IsNullOrEmpty(activeJobLabel)) activeJobLabel = label;
+            BroadcastEvent(new { type = "queue", pending = count, label = activeJobLabel });
+            jobQueue.Writer.TryWrite((label, work));
+        }
+
+        _ = Task.Run(async () =>
+        {
+            await foreach (var (label, work) in jobQueue.Reader.ReadAllAsync())
+            {
+                activeJobLabel = label;
+                BroadcastEvent(new { type = "queue", pending = Volatile.Read(ref pendingJobs), label });
+                try
+                {
+                    await work();
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[tsuyu-bg] {label} failed: {ex.Message}");
+                    BroadcastEvent(new { type = "error", label, message = ex.Message });
+                }
+                finally
+                {
+                    var left = Interlocked.Decrement(ref pendingJobs);
+                    if (left <= 0) activeJobLabel = "";
+                    BroadcastEvent(new { type = "queue", pending = Math.Max(0, left), label = activeJobLabel });
+                }
+            }
+        });
+
         // ---- Public Health ----
         app.MapGet("/api/health", () =>
         {
@@ -124,16 +186,50 @@ public static class WebServer
                 repo = repoName,
                 authRequired = !string.IsNullOrWhiteSpace(apiKey),
                 encoderConfigured = !string.IsNullOrEmpty(AgentEngine.ResolveEncoderUrl(null)),
+                pendingJobs = Volatile.Read(ref pendingJobs),
             });
         });
 
-        // ---- In-memory vault cache + serialized write lock (instant reloads, zero race-condition dupes) ----
-        var vaultLock = new SemaphoreSlim(1, 1);
-        JsonObject? cachedState = null;
-        DateTimeOffset cachedStateAt = DateTimeOffset.MinValue;
-        var bookmarkCache = new System.Collections.Concurrent.ConcurrentDictionary<string, Bookmark>(StringComparer.Ordinal);
-        var snapshotCache = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
-        var cacheTtl = TimeSpan.FromMinutes(5);
+        // ---- Server-Sent Events for real-time background sync updates ----
+        app.MapGet("/api/events", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            ctx.Response.Headers.ContentType = "text/event-stream; charset=utf-8";
+            ctx.Response.Headers.CacheControl = "no-cache";
+            ctx.Response.Headers["X-Accel-Buffering"] = "no";
+
+            var clientId = Guid.NewGuid();
+            var ch = Channel.CreateBounded<string>(new BoundedChannelOptions(64) { FullMode = BoundedChannelFullMode.DropOldest });
+            sseClients[clientId] = ch;
+            try
+            {
+                var initJson = JsonSerializer.Serialize(new { type = "queue", pending = Volatile.Read(ref pendingJobs), label = activeJobLabel }, JsonDefaults.Compact);
+                await ctx.Response.WriteAsync($"data: {initJson}\n\n", ct);
+                await ctx.Response.Body.FlushAsync(ct);
+
+                while (!ct.IsCancellationRequested)
+                {
+                    using var pingCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    pingCts.CancelAfter(TimeSpan.FromSeconds(25));
+                    try
+                    {
+                        var msg = await ch.Reader.ReadAsync(pingCts.Token);
+                        await ctx.Response.WriteAsync($"data: {msg}\n\n", ct);
+                        await ctx.Response.Body.FlushAsync(ct);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        await ctx.Response.WriteAsync(": ping\n\n", ct);
+                        await ctx.Response.Body.FlushAsync(ct);
+                    }
+                }
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                sseClients.TryRemove(clientId, out _);
+                ch.Writer.TryComplete();
+            }
+        });
 
         async Task<JsonObject> GetOrLoadStateAsync(bool forceRefresh, CancellationToken ct)
         {
@@ -229,8 +325,232 @@ public static class WebServer
             bool autoOrganize = body["autoOrganize"]?.GetValue<bool>() ?? false;
             bool saveSnapshot = body["saveSnapshot"]?.GetValue<bool>() ?? false;
             bool fetchMeta = body["fetchMetadata"]?.GetValue<bool>() ?? false;
+            bool runAsync = body["async"]?.GetValue<bool>() ?? false;
+            var actor = body["source"]?.GetValue<string>() ?? "api";
+            var explicitThumbB64 = body["thumbnailBase64"]?.GetValue<string>();
+            var captureThumb = body["captureThumbnail"]?.GetValue<bool>() ?? true;
+            var explicitSnapMd = body["snapshotMarkdown"]?.GetValue<string>();
+            var itemSrcOverride = body["itemSource"]?.GetValue<string>();
+            var fileKindOverride = body["fileKind"]?.GetValue<string>();
+            var hlText = body["highlightText"]?.GetValue<string>();
+            var hlNote = body["highlightNote"]?.GetValue<string>();
+            var hlColor = body["highlightColor"]?.GetValue<string>();
+            var reqCol = body["collectionId"]?.GetValue<string>();
+            var reqTags = body["tags"] is JsonArray ta0
+                ? ta0.Select(x => x?.GetValue<string>() ?? "").ToList()
+                : Models.ParseTagsCsv(body["tags"]?.GetValue<string>());
+            var reqExcerpt = body["excerpt"]?.GetValue<string>();
+            var reqCover = body["cover"]?.GetValue<string>();
+            var reqFavicon = body["favicon"]?.GetValue<string>();
+            bool reqFav = body["favorite"]?.GetValue<bool>() ?? false;
+            bool allowDup = body["allowDuplicate"]?.GetValue<bool>() == true;
 
             var normUrl = Models.NormalizeUrl(rawUrl);
+
+            // FAST ASYNC PATH: save immediately to RAM (<15ms), run metadata + ONNX + thumbnail + GitHub commit in background!
+            if (runAsync)
+            {
+                Bookmark bm;
+                bool updatedExisting = false;
+                await vaultLock.WaitAsync(ct);
+                try
+                {
+                    var currentState = cachedState;
+                    if (currentState is null)
+                    {
+                        using var initStore = OpenStore();
+                        currentState = await initStore.PullStateAsync(ct);
+                        cachedState = currentState;
+                        cachedStateAt = DateTimeOffset.UtcNow;
+                    }
+                    var index = currentState["items"] is JsonArray idxArr
+                        ? JsonSerializer.Deserialize<List<BookmarkIndexEntry>>(idxArr.ToJsonString(), JsonDefaults.Indented) ?? []
+                        : new List<BookmarkIndexEntry>();
+                    var existingEntry = !string.IsNullOrEmpty(normUrl)
+                        ? index.FirstOrDefault(i => !i.Trashed && !string.IsNullOrEmpty(i.Url) && Models.NormalizeUrl(i.Url).Equals(normUrl, StringComparison.OrdinalIgnoreCase))
+                        : null;
+
+                    if (existingEntry is not null && !allowDup)
+                    {
+                        updatedExisting = true;
+                        bm = bookmarkCache.TryGetValue(existingEntry.Id, out var cachedBm)
+                            ? cachedBm
+                            : Models.MakeBookmark(normUrl, title: existingEntry.Title, excerpt: existingEntry.Excerpt, collectionId: existingEntry.CollectionId, tags: existingEntry.Tags, type: existingEntry.Type, cover: existingEntry.Cover, favicon: existingEntry.Favicon, favorite: existingEntry.Favorite, created: existingEntry.Created);
+                        bm.Id = existingEntry.Id;
+                        if (!string.IsNullOrWhiteSpace(rawTitle)) bm.Title = rawTitle;
+                        if (reqExcerpt is not null) bm.Excerpt = reqExcerpt.Trim();
+                        if (!string.IsNullOrWhiteSpace(rawNote)) bm.Note = rawNote;
+                        if (!string.IsNullOrWhiteSpace(reqCol)) bm.CollectionId = reqCol.Trim();
+                        if (reqTags.Count > 0) bm.Tags = Models.NormalizeTags(bm.Tags.Concat(reqTags));
+                        if (!string.IsNullOrWhiteSpace(reqCover)) bm.Cover = reqCover.Trim();
+                        if (body["favorite"] is JsonValue fv0) bm.Favorite = fv0.GetValue<bool>();
+                    }
+                    else
+                    {
+                        var resolvedType = !string.IsNullOrWhiteSpace(rawType)
+                            ? rawType
+                            : (!string.IsNullOrEmpty(normUrl) ? Models.InferTypeFromUrl(normUrl) : "note");
+                        var fallbackTitle = !string.IsNullOrWhiteSpace(rawTitle)
+                            ? rawTitle
+                            : (!string.IsNullOrWhiteSpace(rawNote)
+                                ? (rawNote.Length > 72 ? rawNote[..72] + "…" : rawNote)
+                                : (!string.IsNullOrEmpty(normUrl) ? Models.ExtractDomain(normUrl) : "Nota"));
+
+                        bm = Models.MakeBookmark(
+                            normUrl,
+                            title: fallbackTitle,
+                            excerpt: reqExcerpt,
+                            note: rawNote,
+                            collectionId: string.IsNullOrWhiteSpace(reqCol) ? "unsorted" : reqCol,
+                            tags: reqTags,
+                            type: resolvedType,
+                            cover: reqCover,
+                            favicon: reqFavicon,
+                            favorite: reqFav);
+
+                        if (!string.IsNullOrWhiteSpace(itemSrcOverride)) bm.Source = itemSrcOverride.Trim().ToLowerInvariant();
+                        if (!string.IsNullOrWhiteSpace(fileKindOverride)) bm.FileKind = fileKindOverride.Trim().ToLowerInvariant();
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(hlText))
+                    {
+                        var cfg0 = currentState["config"] as JsonObject;
+                        bm.Highlights.Add(new BookmarkHighlight
+                        {
+                            Text = hlText.Trim(),
+                            Note = hlNote?.Trim() ?? "",
+                            Color = hlColor ?? cfg0?["extension"]?["highlightColor"]?.GetValue<string>() ?? "#f4d35e",
+                        });
+                    }
+
+                    UpdateCachedItems([bm], newHeadSha: null);
+                }
+                finally { vaultLock.Release(); }
+
+                var bmId = bm.Id;
+                var hadExplicitTitle = !string.IsNullOrWhiteSpace(rawTitle);
+                var hadExplicitExcerpt = !string.IsNullOrWhiteSpace(reqExcerpt);
+                var hadExplicitCol = !string.IsNullOrWhiteSpace(reqCol) && !reqCol.Equals("unsorted", StringComparison.OrdinalIgnoreCase);
+
+                EnqueueBackground(
+                    string.IsNullOrEmpty(normUrl) ? "clasificando nota + sync GitHub" : "leyendo enlace + ONNX + sync GitHub",
+                    async () =>
+                    {
+                        PageMetadata? bgMeta = null;
+                        if (!string.IsNullOrEmpty(normUrl) && (fetchMeta || (saveSnapshot && string.IsNullOrWhiteSpace(explicitSnapMd))))
+                            bgMeta = await MetadataFetcher.FetchAsync(normUrl, saveSnapshot, CancellationToken.None);
+
+                        // Merge fetched metadata and read classification inputs under microsecond RAM lock
+                        Bookmark workBm;
+                        JsonObject cfg;
+                        List<CollectionItem> cols;
+                        List<string> allTags;
+                        await vaultLock.WaitAsync(CancellationToken.None);
+                        try
+                        {
+                            var latestBm = bookmarkCache.TryGetValue(bmId, out var inMem) ? inMem : bm;
+                            if (bgMeta is not null)
+                            {
+                                if (!hadExplicitTitle && !string.IsNullOrWhiteSpace(bgMeta.Title)) latestBm.Title = bgMeta.Title;
+                                if (!hadExplicitExcerpt && !string.IsNullOrWhiteSpace(bgMeta.Excerpt)) latestBm.Excerpt = bgMeta.Excerpt;
+                                if (string.IsNullOrWhiteSpace(latestBm.Cover) && !string.IsNullOrWhiteSpace(bgMeta.Cover)) latestBm.Cover = bgMeta.Cover;
+                                if (string.IsNullOrWhiteSpace(latestBm.Favicon) && !string.IsNullOrWhiteSpace(bgMeta.Favicon)) latestBm.Favicon = bgMeta.Favicon;
+                                if (!string.IsNullOrWhiteSpace(bgMeta.Type)) latestBm.Type = bgMeta.Type;
+                                if (!string.IsNullOrWhiteSpace(bgMeta.Source)) latestBm.Source = bgMeta.Source;
+                                if (bgMeta.SuggestedTags.Count > 0) latestBm.Tags = Models.NormalizeTags(latestBm.Tags.Concat(bgMeta.SuggestedTags));
+                                UpdateCachedItems([latestBm], newHeadSha: null);
+                            }
+
+                            var st = cachedState;
+                            cfg = st?["config"] as JsonObject ?? Models.DefaultConfig();
+                            cols = st?["collections"] is JsonArray colArr
+                                ? JsonSerializer.Deserialize<List<CollectionItem>>(colArr.ToJsonString(), JsonDefaults.Indented) ?? []
+                                : Models.DefaultCollections();
+                            allTags = st?["items"] is JsonArray idxArr2
+                                ? (JsonSerializer.Deserialize<List<BookmarkIndexEntry>>(idxArr2.ToJsonString(), JsonDefaults.Indented) ?? []).SelectMany(i => i.Tags).Distinct().ToList()
+                                : new List<string>();
+                            workBm = JsonSerializer.Deserialize<Bookmark>(JsonSerializer.Serialize(latestBm, JsonDefaults.Compact), JsonDefaults.Compact)!;
+                        }
+                        finally { vaultLock.Release(); }
+
+                        // Run ONNX/LLM classification and thumbnail capture in parallel OUTSIDE lock
+                        Task<OrganizeSuggestion?> bgOrgTask = autoOrganize
+                            ? Task.Run<OrganizeSuggestion?>(async () => await AgentEngine.OrganizeBookmarkAsync(workBm, cols, allTags, cfg, CancellationToken.None))
+                            : Task.FromResult<OrganizeSuggestion?>(null);
+
+                        var bgThumbBytes = MetadataFetcher.DecodeDataUrlOrBase64(explicitThumbB64, out var bgThumbExt);
+                        Task<(byte[] Bytes, string Ext)?> bgThumbTask = (bgThumbBytes is null && !string.IsNullOrEmpty(workBm.Url) && captureThumb)
+                            ? MetadataFetcher.CaptureThumbnailAsync(workBm.Url, workBm.Cover, CancellationToken.None)
+                            : Task.FromResult<(byte[] Bytes, string Ext)?>(null);
+
+                        await Task.WhenAll(bgOrgTask, bgThumbTask);
+
+                        // Apply results to RAM cache under microsecond lock and snapshot for GitHub commit
+                        Bookmark commitBm;
+                        Dictionary<string, string>? bgSnapshots = null;
+                        Dictionary<string, byte[]>? bgThumbs = null;
+                        await vaultLock.WaitAsync(CancellationToken.None);
+                        try
+                        {
+                            var latestBm = bookmarkCache.TryGetValue(bmId, out var inMem) ? inMem : workBm;
+                            if (bgOrgTask.Result is { } bgSugg)
+                            {
+                                var prevCol = latestBm.CollectionId;
+                                AgentEngine.ApplyOrganize(latestBm, bgSugg);
+                                if (hadExplicitCol) latestBm.CollectionId = prevCol;
+                            }
+
+                            var bgSnapMd = explicitSnapMd ?? bgMeta?.SnapshotMarkdown;
+                            if (saveSnapshot && !string.IsNullOrWhiteSpace(bgSnapMd))
+                            {
+                                latestBm.SnapshotPath = $"snapshots/{latestBm.Id}.md";
+                                bgSnapshots = new() { [latestBm.Id] = bgSnapMd! };
+                                snapshotCache[latestBm.Id] = bgSnapMd!;
+                            }
+
+                            if (bgThumbBytes is null && bgThumbTask.Result is { } cap)
+                            {
+                                bgThumbBytes = cap.Bytes;
+                                bgThumbExt = cap.Ext;
+                            }
+                            if (bgThumbBytes is not null)
+                            {
+                                latestBm.ThumbnailPath = $"thumbnails/{latestBm.Id}.{bgThumbExt}";
+                                bgThumbs = new() { [latestBm.ThumbnailPath] = bgThumbBytes };
+                                var mime = bgThumbExt switch { "png" => "image/png", "webp" => "image/webp", _ => "image/jpeg" };
+                                thumbnailCache[latestBm.Id] = (bgThumbBytes, mime);
+                            }
+
+                            UpdateCachedItems([latestBm], newHeadSha: null);
+                            commitBm = JsonSerializer.Deserialize<Bookmark>(JsonSerializer.Serialize(latestBm, JsonDefaults.Compact), JsonDefaults.Compact)!;
+                        }
+                        finally { vaultLock.Release(); }
+
+                        // Notify UI immediately with enriched title/tags/collection/thumbnail before GitHub commit finishes
+                        BroadcastEvent(new { type = "state_updated", bookmarkId = commitBm.Id });
+
+                        // Commit to GitHub OUTSIDE RAM lock (already serialized by single-reader FIFO channel)
+                        using var bgStore = OpenStore();
+                        var bgCommit = await bgStore.SaveBookmarksAsync([commitBm], snapshots: bgSnapshots, thumbnails: bgThumbs,
+                            message: $"{actor}: save {(commitBm.Title.Length > 55 ? commitBm.Title[..55] : commitBm.Title)}", ct: CancellationToken.None);
+
+                        await vaultLock.WaitAsync(CancellationToken.None);
+                        try
+                        {
+                            if (cachedState is not null) cachedState["headSha"] = bgCommit.CommitSha;
+                        }
+                        finally { vaultLock.Release(); }
+                        BroadcastEvent(new { type = "state_updated", headSha = bgCommit.CommitSha, bookmarkId = commitBm.Id });
+                    });
+
+                var asyncResp = new JsonObject
+                {
+                    ["bookmark"] = JsonSerializer.SerializeToNode(bm, JsonDefaults.Indented),
+                    ["queued"] = true,
+                    ["updated"] = updatedExisting,
+                };
+                return Results.Content(asyncResp.ToJsonString(JsonDefaults.Compact), "application/json");
+            }
 
             // Fetch metadata & thumbnails BEFORE acquiring the vault write lock
             PageMetadata? meta = null;
@@ -306,14 +626,14 @@ public static class WebServer
                     bm.FileKind = fk.Trim().ToLowerInvariant();
             }
 
-            if (body["highlightText"]?.GetValue<string>() is string hlText && !string.IsNullOrWhiteSpace(hlText))
+            if (!string.IsNullOrWhiteSpace(hlText))
             {
                 var cfg = await store.GetConfigAsync(ct);
                 bm.Highlights.Add(new BookmarkHighlight
                 {
                     Text = hlText.Trim(),
-                    Note = body["highlightNote"]?.GetValue<string>()?.Trim() ?? "",
-                    Color = body["highlightColor"]?.GetValue<string>() ?? cfg["extension"]?["highlightColor"]?.GetValue<string>() ?? "#f4d35e",
+                    Note = hlNote?.Trim() ?? "",
+                    Color = hlColor ?? cfg["extension"]?["highlightColor"]?.GetValue<string>() ?? "#f4d35e",
                 });
             }
 
@@ -358,9 +678,10 @@ public static class WebServer
             {
                 bm.ThumbnailPath = $"thumbnails/{bm.Id}.{thumbExt}";
                 thumbnails = new() { [bm.ThumbnailPath] = thumbBytes };
+                var mime = thumbExt switch { "png" => "image/png", "webp" => "image/webp", _ => "image/jpeg" };
+                thumbnailCache[bm.Id] = (thumbBytes, mime);
             }
 
-            var actor = body["source"]?.GetValue<string>() ?? "api";
             var commit = await store.SaveBookmarksAsync([bm], snapshots: snapshots, thumbnails: thumbnails,
                 message: $"{actor}: save {(bm.Title.Length > 55 ? bm.Title[..55] : bm.Title)}", ct: ct);
             UpdateCachedItems([bm], commit.CommitSha);
@@ -380,49 +701,93 @@ public static class WebServer
         {
             var body = (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject()
                        ?? throw new TsuyuException("Payload JSON inválido");
-            using var store = OpenStore();
-            var bm = await store.GetBookmarkAsync(id, ct) ?? throw new TsuyuException($"Bookmark no encontrado: {id}");
+            bool runAsync = body["async"]?.GetValue<bool>() ?? false;
 
-            if (body["title"]?.GetValue<string>() is string t) bm.Title = t.Trim();
-            if (body["url"]?.GetValue<string>() is string u)
+            await vaultLock.WaitAsync(ct);
+            Bookmark bm;
+            try
             {
-                bm.Url = Models.NormalizeUrl(u);
-                bm.UrlHash = Models.HashUrl(bm.Url);
-                bm.Domain = Models.ExtractDomain(bm.Url);
-                bm.Source = Models.InferSourceFromUrl(bm.Url, bm.Type);
+                if (!bookmarkCache.TryGetValue(id, out var existing))
+                {
+                    using var loadStore = OpenStore();
+                    existing = await loadStore.GetBookmarkAsync(id, ct);
+                }
+                bm = existing ?? throw new TsuyuException($"Bookmark no encontrado: {id}");
+
+                if (body["title"]?.GetValue<string>() is string t) bm.Title = t.Trim();
+                if (body["url"]?.GetValue<string>() is string u)
+                {
+                    bm.Url = Models.NormalizeUrl(u);
+                    bm.UrlHash = Models.HashUrl(bm.Url);
+                    bm.Domain = Models.ExtractDomain(bm.Url);
+                    bm.Source = Models.InferSourceFromUrl(bm.Url, bm.Type);
+                }
+                if (body["excerpt"]?.GetValue<string>() is string ex) bm.Excerpt = ex.Trim();
+                if (body["note"]?.GetValue<string>() is string n) bm.Note = n.Trim();
+                if (body["collectionId"]?.GetValue<string>() is string c) bm.CollectionId = c.Trim();
+                if (body["type"]?.GetValue<string>() is string ty) bm.Type = ty.Trim();
+                if (body["source"]?.GetValue<string>() is string src && !string.IsNullOrWhiteSpace(src)) bm.Source = src.Trim().ToLowerInvariant();
+                if (body["fileKind"]?.GetValue<string>() is string fk) bm.FileKind = string.IsNullOrWhiteSpace(fk) ? null : fk.Trim().ToLowerInvariant();
+                if (body["cover"]?.GetValue<string>() is string cov) bm.Cover = cov.Trim();
+                if (body["favorite"] is JsonValue fav) bm.Favorite = fav.GetValue<bool>();
+                if (body["trashed"] is JsonValue tr) bm.Trashed = tr.GetValue<bool>();
+                if (body["tags"] is JsonArray ta) bm.Tags = Models.NormalizeTags(ta.Select(x => x?.GetValue<string>() ?? ""));
+                if (body["highlights"] is JsonArray ha)
+                    bm.Highlights = JsonSerializer.Deserialize<List<BookmarkHighlight>>(ha.ToJsonString(), JsonDefaults.Indented) ?? [];
+
+                UpdateCachedItems([bm], newHeadSha: null);
+
+                if (runAsync)
+                {
+                    var snapshotBm = JsonSerializer.Deserialize<Bookmark>(JsonSerializer.Serialize(bm, JsonDefaults.Compact), JsonDefaults.Compact)!;
+                    EnqueueBackground("sincronizando cambios en GitHub", async () =>
+                    {
+                        using var bgStore = OpenStore();
+                        var bgCommit = await bgStore.SaveBookmarksAsync([snapshotBm], message: $"bookmark: update {snapshotBm.Id}", ct: CancellationToken.None);
+                        await vaultLock.WaitAsync(CancellationToken.None);
+                        try
+                        {
+                            if (cachedState is not null) cachedState["headSha"] = bgCommit.CommitSha;
+                        }
+                        finally { vaultLock.Release(); }
+                        BroadcastEvent(new { type = "state_updated", headSha = bgCommit.CommitSha, bookmarkId = snapshotBm.Id });
+                    });
+                    var asyncResp = new JsonObject
+                    {
+                        ["bookmark"] = JsonSerializer.SerializeToNode(bm, JsonDefaults.Indented),
+                        ["queued"] = true,
+                    };
+                    return Results.Content(asyncResp.ToJsonString(JsonDefaults.Compact), "application/json");
+                }
+
+                using var store = OpenStore();
+                var commit = await store.SaveBookmarksAsync([bm], message: $"bookmark: update {bm.Id}", ct: ct);
+                UpdateCachedItems([bm], commit.CommitSha);
+                var resp = new JsonObject
+                {
+                    ["bookmark"] = JsonSerializer.SerializeToNode(bm, JsonDefaults.Indented),
+                    ["commit"] = JsonSerializer.SerializeToNode(commit, JsonDefaults.Indented),
+                };
+                return Results.Content(resp.ToJsonString(JsonDefaults.Compact), "application/json");
             }
-            if (body["excerpt"]?.GetValue<string>() is string ex) bm.Excerpt = ex.Trim();
-            if (body["note"]?.GetValue<string>() is string n) bm.Note = n.Trim();
-            if (body["collectionId"]?.GetValue<string>() is string c) bm.CollectionId = c.Trim();
-            if (body["type"]?.GetValue<string>() is string ty) bm.Type = ty.Trim();
-            if (body["source"]?.GetValue<string>() is string src && !string.IsNullOrWhiteSpace(src)) bm.Source = src.Trim().ToLowerInvariant();
-            if (body["fileKind"]?.GetValue<string>() is string fk) bm.FileKind = string.IsNullOrWhiteSpace(fk) ? null : fk.Trim().ToLowerInvariant();
-            if (body["cover"]?.GetValue<string>() is string cov) bm.Cover = cov.Trim();
-            if (body["favorite"] is JsonValue fav) bm.Favorite = fav.GetValue<bool>();
-            if (body["trashed"] is JsonValue tr) bm.Trashed = tr.GetValue<bool>();
-            if (body["tags"] is JsonArray ta) bm.Tags = Models.NormalizeTags(ta.Select(x => x?.GetValue<string>() ?? ""));
-            if (body["highlights"] is JsonArray ha)
-                bm.Highlights = JsonSerializer.Deserialize<List<BookmarkHighlight>>(ha.ToJsonString(), JsonDefaults.Indented) ?? [];
-
-            var commit = await store.SaveBookmarksAsync([bm], message: $"bookmark: update {bm.Id}", ct: ct);
-            UpdateCachedItems([bm], commit.CommitSha);
-            var resp = new JsonObject
-            {
-                ["bookmark"] = JsonSerializer.SerializeToNode(bm, JsonDefaults.Indented),
-                ["commit"] = JsonSerializer.SerializeToNode(commit, JsonDefaults.Indented),
-            };
-            return Results.Content(resp.ToJsonString(JsonDefaults.Compact), "application/json");
+            finally { vaultLock.Release(); }
         }));
 
         app.MapGet("/api/thumbnails/{id}", (string id, HttpContext ctx, CancellationToken ct) => HandleApiAsync(async () =>
         {
-            using var store = OpenStore();
             var cleanId = Path.GetFileNameWithoutExtension(id);
+            if (thumbnailCache.TryGetValue(cleanId, out var cachedThumb))
+            {
+                ctx.Response.Headers.CacheControl = "private, max-age=86400";
+                return Results.File(cachedThumb.Bytes, cachedThumb.Mime);
+            }
+            using var store = OpenStore();
             foreach (var (ext, mime) in new[] { ("jpg", "image/jpeg"), ("png", "image/png"), ("webp", "image/webp") })
             {
                 var bytes = await store.GetThumbnailAsync($"thumbnails/{cleanId}.{ext}", ct);
                 if (bytes is not null)
                 {
+                    thumbnailCache[cleanId] = (bytes, mime);
                     ctx.Response.Headers.CacheControl = "private, max-age=86400";
                     return Results.File(bytes, mime);
                 }
@@ -451,11 +816,41 @@ public static class WebServer
             return Results.Ok(new { thumbnailPath = bm.ThumbnailPath, commit });
         }));
 
-        app.MapDelete("/api/bookmarks/{id}", (string id, bool? permanent, CancellationToken ct) => HandleApiAsync(async () =>
+        app.MapDelete("/api/bookmarks/{id}", (string id, bool? permanent, bool? async, CancellationToken ct) => HandleApiAsync(async () =>
         {
             await vaultLock.WaitAsync(ct);
             try
             {
+                if (async == true)
+                {
+                    if (permanent == true)
+                    {
+                        UpdateCachedItems([], newHeadSha: null, removePermanentId: id);
+                    }
+                    else if (cachedState?["items"] is JsonArray arr)
+                    {
+                        var items = JsonSerializer.Deserialize<List<BookmarkIndexEntry>>(arr.ToJsonString(), JsonDefaults.Indented) ?? [];
+                        var target = items.FirstOrDefault(i => i.Id == id);
+                        if (target is not null) target.Trashed = true;
+                        cachedState["items"] = JsonSerializer.SerializeToNode(items, JsonDefaults.Indented);
+                        if (bookmarkCache.TryGetValue(id, out var cbm)) cbm.Trashed = true;
+                    }
+                    bool isPerm = permanent == true;
+                    EnqueueBackground(isPerm ? "borrando en GitHub" : "moviendo a papelera en GitHub", async () =>
+                    {
+                        using var bgStore = OpenStore();
+                        var bgCommit = await bgStore.DeleteBookmarkAsync(id, isPerm, CancellationToken.None);
+                        await vaultLock.WaitAsync(CancellationToken.None);
+                        try
+                        {
+                            if (cachedState is not null) cachedState["headSha"] = bgCommit.CommitSha;
+                        }
+                        finally { vaultLock.Release(); }
+                        BroadcastEvent(new { type = "state_updated", headSha = bgCommit.CommitSha, bookmarkId = id });
+                    });
+                    return Results.Ok(new { id, permanent = isPerm, queued = true });
+                }
+
                 using var store = OpenStore();
                 var commit = await store.DeleteBookmarkAsync(id, permanent == true, ct);
                 if (permanent == true) UpdateCachedItems([], commit.CommitSha, removePermanentId: id);
@@ -581,9 +976,13 @@ public static class WebServer
 
         app.MapGet("/api/bookmarks/export", (string? format, CancellationToken ct) => HandleApiAsync(async () =>
         {
-            using var store = OpenStore();
-            var items = await store.GetIndexAsync(ct);
-            var cols = await store.GetCollectionsAsync(ct);
+            var st = await GetOrLoadStateAsync(forceRefresh: false, ct);
+            var items = st["items"] is JsonArray ia
+                ? JsonSerializer.Deserialize<List<BookmarkIndexEntry>>(ia.ToJsonString(), JsonDefaults.Indented) ?? []
+                : new List<BookmarkIndexEntry>();
+            var cols = st["collections"] is JsonArray ca
+                ? JsonSerializer.Deserialize<List<CollectionItem>>(ca.ToJsonString(), JsonDefaults.Indented) ?? []
+                : new List<CollectionItem>();
             return (format ?? "json").ToLowerInvariant() switch
             {
                 "html" => Results.Content(Models.ExportNetscapeHtml(items, cols), "text/html; charset=utf-8"),
@@ -597,33 +996,94 @@ public static class WebServer
         {
             var cfg = (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject()
                       ?? throw new TsuyuException("Config JSON inválida");
-            using var store = OpenStore();
-            var commit = await store.SaveConfigAsync(cfg, "chore(config): update via tsuyu API", ct);
-            if (cachedState is not null)
+            bool runAsync = ctx.Request.Query["async"].ToString().Equals("true", StringComparison.OrdinalIgnoreCase);
+
+            await vaultLock.WaitAsync(ct);
+            try
             {
-                cachedState["config"] = Models.DeepMerge(Models.DefaultConfig(), cfg);
-                cachedState["headSha"] = commit.CommitSha;
-                cachedStateAt = DateTimeOffset.UtcNow;
+                var merged = Models.DeepMerge(Models.DefaultConfig(), cfg);
+                if (cachedState is not null)
+                {
+                    cachedState["config"] = merged.DeepClone();
+                    cachedStateAt = DateTimeOffset.UtcNow;
+                }
+                if (runAsync)
+                {
+                    EnqueueBackground("sincronizando configuración en GitHub", async () =>
+                    {
+                        using var bgStore = OpenStore();
+                        var bgCommit = await bgStore.SaveConfigAsync(merged, "chore(config): update via tsuyu API", CancellationToken.None);
+                        await vaultLock.WaitAsync(CancellationToken.None);
+                        try
+                        {
+                            if (cachedState is not null) cachedState["headSha"] = bgCommit.CommitSha;
+                        }
+                        finally { vaultLock.Release(); }
+                        BroadcastEvent(new { type = "state_updated", headSha = bgCommit.CommitSha });
+                    });
+                    return Results.Ok(new { queued = true });
+                }
+
+                using var store = OpenStore();
+                var commit = await store.SaveConfigAsync(merged, "chore(config): update via tsuyu API", ct);
+                if (cachedState is not null) cachedState["headSha"] = commit.CommitSha;
+                return Results.Ok(new { commit });
             }
-            return Results.Ok(new { commit });
+            finally { vaultLock.Release(); }
         }));
 
         app.MapPost("/api/collections", async (HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
         {
-            var col = await JsonSerializer.DeserializeAsync<CollectionItem>(ctx.Request.Body, JsonDefaults.Indented, ct)
+            var body = (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject()
+                       ?? throw new TsuyuException("Colección inválida");
+            bool runAsync = body["async"]?.GetValue<bool>() ?? false;
+            var col = JsonSerializer.Deserialize<CollectionItem>(body.ToJsonString(), JsonDefaults.Indented)
                       ?? throw new TsuyuException("Colección inválida");
-            using var store = OpenStore();
-            var cols = await store.GetCollectionsAsync(ct);
             if (string.IsNullOrWhiteSpace(col.Id)) col.Id = Models.GenerateId("col");
-            cols.Add(col);
-            var commit = await store.SaveCollectionsAsync(cols, $"collection: create {col.Id}", ct);
-            if (cachedState is not null)
+
+            await vaultLock.WaitAsync(ct);
+            try
             {
-                cachedState["collections"] = JsonSerializer.SerializeToNode(cols, JsonDefaults.Indented);
-                cachedState["headSha"] = commit.CommitSha;
-                cachedStateAt = DateTimeOffset.UtcNow;
+                var st = cachedState;
+                List<CollectionItem> cols;
+                if (st?["collections"] is JsonArray ca)
+                    cols = JsonSerializer.Deserialize<List<CollectionItem>>(ca.ToJsonString(), JsonDefaults.Indented) ?? [];
+                else
+                {
+                    using var loadStore = OpenStore();
+                    cols = await loadStore.GetCollectionsAsync(ct);
+                }
+                cols.Add(col);
+                if (cachedState is not null)
+                {
+                    cachedState["collections"] = JsonSerializer.SerializeToNode(cols, JsonDefaults.Indented);
+                    cachedStateAt = DateTimeOffset.UtcNow;
+                }
+
+                if (runAsync)
+                {
+                    var colsCopy = JsonSerializer.Deserialize<List<CollectionItem>>(JsonSerializer.Serialize(cols, JsonDefaults.Compact), JsonDefaults.Compact)!;
+                    EnqueueBackground($"guardando colección {col.Title} en GitHub", async () =>
+                    {
+                        using var bgStore = OpenStore();
+                        var bgCommit = await bgStore.SaveCollectionsAsync(colsCopy, $"collection: create {col.Id}", CancellationToken.None);
+                        await vaultLock.WaitAsync(CancellationToken.None);
+                        try
+                        {
+                            if (cachedState is not null) cachedState["headSha"] = bgCommit.CommitSha;
+                        }
+                        finally { vaultLock.Release(); }
+                        BroadcastEvent(new { type = "state_updated", headSha = bgCommit.CommitSha });
+                    });
+                    return Results.Ok(new { collection = col, queued = true });
+                }
+
+                using var store = OpenStore();
+                var commit = await store.SaveCollectionsAsync(cols, $"collection: create {col.Id}", ct);
+                if (cachedState is not null) cachedState["headSha"] = commit.CommitSha;
+                return Results.Ok(new { collection = col, commit });
             }
-            return Results.Ok(new { collection = col, commit });
+            finally { vaultLock.Release(); }
         }));
 
         // ---- Agent Endpoints ----
