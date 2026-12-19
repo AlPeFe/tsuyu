@@ -1079,6 +1079,76 @@ button:disabled {
 
 .textarea { min-height: 76px; resize: vertical; }
 
+.textarea.drop-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.note-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.note-attach-btn {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+.note-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.note-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.note-attachments[hidden] {
+  display: none;
+}
+
+.note-att-img {
+  display: block;
+  width: 96px;
+  height: 72px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--bezel);
+  overflow: hidden;
+  background: var(--band-bg);
+}
+
+.note-att-img img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.note-att-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  font-size: 11.5px;
+  text-decoration: none;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note-att-file:hover {
+  border-color: var(--accent);
+}
+
 .row { display: flex; gap: 8px; align-items: center; min-width: 0; }
 .row > * { flex: 1; min-width: 0; }
 .row-end { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }

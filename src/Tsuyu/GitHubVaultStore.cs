@@ -491,6 +491,19 @@ public sealed class GitHubVaultStore : IDisposable
     public async Task<byte[]?> GetThumbnailAsync(string path, CancellationToken ct = default) =>
         (await ReadBinaryFileAsync(path, ct)).Bytes;
 
+    public async Task<byte[]?> GetAttachmentAsync(string fileName, CancellationToken ct = default) =>
+        (await ReadBinaryFileAsync($"attachments/{Path.GetFileName(fileName)}", ct)).Bytes;
+
+    public Task<CommitResult> SaveAttachmentAsync(string fileName, byte[] bytes, CancellationToken ct = default)
+    {
+        var safeName = Path.GetFileName(fileName);
+        return CommitFilesAsync(
+            new Dictionary<string, string?>(),
+            $"attachment: add {safeName}",
+            new Dictionary<string, byte[]> { [$"attachments/{safeName}"] = bytes },
+            ct);
+    }
+
     public async Task<CommitResult> SaveBookmarksAsync(
         IReadOnlyList<Bookmark> bookmarks,
         IDictionary<string, string>? snapshots = null,

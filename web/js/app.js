@@ -436,13 +436,138 @@ function viewHeading() {
   return "MARCADORES";
 }
 
+function attachmentUrlWithKey(rawUrl) {
+  if (!rawUrl) return "";
+  if (rawUrl.startsWith("/api/attachments/") && !rawUrl.includes("?key=")) {
+    const key = getApiKey();
+    if (key) return `${rawUrl}?key=${encodeURIComponent(key)}`;
+  }
+  return rawUrl;
+}
+
 function thumbUrlFor(item) {
   if (item.thumbnailPath) {
     const key = getApiKey();
     const q = key ? `?key=${encodeURIComponent(key)}` : "";
     return `/api/thumbnails/${encodeURIComponent(item.id)}${q}`;
   }
-  return item.cover || "";
+  return attachmentUrlWithKey(item.cover || "");
+}
+
+function renderNoteMediaHtml(text) {
+  if (!text) return "";
+  const parts = [];
+  const imgRe = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
+  let m;
+  while ((m = imgRe.exec(text)) !== null) {
+    const alt = m[1] || "imagen";
+    const href = attachmentUrlWithKey(m[2]);
+    parts.push(`<a class="note-att-img" href="${esc(href)}" target="_blank" rel="noopener" title="${esc(alt)}"><img src="${esc(href)}" alt="${esc(alt)}" loading="lazy" /></a>`);
+  }
+  const fileRe = /(?<!!)\[([^\]]+)\]\((\/api\/attachments\/[^)\s]+)\)/g;
+  while ((m = fileRe.exec(text)) !== null) {
+    const name = m[1];
+    const href = attachmentUrlWithKey(m[2]);
+    parts.push(`<a class="note-att-file" href="${esc(href)}" target="_blank" rel="noopener" title="${esc(name)}">📎 ${esc(name)} ↗</a>`);
+  }
+  return parts.join("");
+}
+
+function refreshNotePreview(textarea, previewEl) {
+  if (!previewEl) return;
+  const html = renderNoteMediaHtml(textarea?.value || "");
+  previewEl.innerHTML = html;
+  previewEl.hidden = !html;
+}
+
+function insertAtCursor(textarea, snippet) {
+  const start = textarea.selectionStart ?? textarea.value.length;
+  const end = textarea.selectionEnd ?? textarea.value.length;
+  const before = textarea.value.slice(0, start);
+  const after = textarea.value.slice(end);
+  const lead = before.length > 0 && !before.endsWith("\n") ? "\n" : "";
+  const trail = after.length > 0 && !after.startsWith("\n") ? "\n" : "";
+  textarea.value = `${before}${lead}${snippet}${trail}${after}`;
+  const pos = start + lead.length + snippet.length + trail.length;
+  textarea.selectionStart = textarea.selectionEnd = pos;
+  textarea.focus();
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("No se pudo leer el archivo"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function uploadNoteFiles(files, textarea, previewEl) {
+  const list = Array.from(files || []).filter((f) => f && f.size > 0);
+  if (!list.length) return;
+  for (const file of list) {
+    if (file.size > 8 * 1024 * 1024) {
+      toast(`${file.name || "archivo"} supera 8 MB`);
+      continue;
+    }
+    try {
+      const dataBase64 = await readFileAsDataUrl(file);
+      const res = await api("/api/attachments", {
+        method: "POST",
+        label: "adjuntando…",
+        body: {
+          filename: file.name || "",
+          contentType: file.type || "",
+          dataBase64,
+        },
+      });
+      const safeLabel = (res.filename || "adjunto").replace(/[\[\]()]/g, "");
+      const md = res.isImage ? `![${safeLabel}](${res.url})` : `[${safeLabel}](${res.url})`;
+      insertAtCursor(textarea, md);
+      refreshNotePreview(textarea, previewEl);
+      toast(res.isImage ? "imagen pegada" : "archivo adjuntado");
+    } catch (err) {
+      toast(`error: ${err.message}`);
+    }
+  }
+}
+
+function bindNoteMediaEditor(textarea, previewEl, attachBtn, fileInput) {
+  if (!textarea) return;
+  refreshNotePreview(textarea, previewEl);
+  textarea.addEventListener("input", () => refreshNotePreview(textarea, previewEl));
+  textarea.addEventListener("paste", (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const files = items
+      .filter((it) => it.kind === "file")
+      .map((it) => it.getAsFile())
+      .filter(Boolean);
+    if (!files.length) return;
+    e.preventDefault();
+    uploadNoteFiles(files, textarea, previewEl);
+  });
+  textarea.addEventListener("dragover", (e) => {
+    if (Array.from(e.dataTransfer?.types || []).includes("Files")) {
+      e.preventDefault();
+      textarea.classList.add("drop-active");
+    }
+  });
+  textarea.addEventListener("dragleave", () => textarea.classList.remove("drop-active"));
+  textarea.addEventListener("drop", (e) => {
+    textarea.classList.remove("drop-active");
+    const files = e.dataTransfer?.files;
+    if (files && files.length) {
+      e.preventDefault();
+      uploadNoteFiles(files, textarea, previewEl);
+    }
+  });
+  if (attachBtn && fileInput) {
+    attachBtn.onclick = () => fileInput.click();
+    fileInput.onchange = () => {
+      if (fileInput.files?.length) uploadNoteFiles(fileInput.files, textarea, previewEl);
+      fileInput.value = "";
+    };
+  }
 }
 
 function renderThumbHtml(item) {
@@ -560,7 +685,7 @@ function renderInspector() {
       <div class="insp-readonly-title">${esc(bm.title || "Sin título")}</div>
       ${bm.url ? `<div class="insp-readonly-url"><a href="${esc(bm.url)}" target="_blank" rel="noopener">${esc(bm.url)} ↗</a></div>` : ""}
       ${bm.excerpt ? `<div class="field"><label>extracto</label><div class="insp-readonly-text">${esc(bm.excerpt)}</div></div>` : ""}
-      ${bm.note ? `<div class="field"><label>nota</label><div class="insp-readonly-text">${esc(bm.note)}</div></div>` : ""}
+      ${bm.note ? `<div class="field"><label>nota</label><div class="insp-readonly-text">${esc(bm.note)}</div>${(() => { const mh = renderNoteMediaHtml(bm.note); return mh ? `<div class="note-attachments">${mh}</div>` : ""; })()}</div>` : ""}
       ${state.selectedSnapshot ? `<div class="field"><label>copia markdown</label><div class="snapshot-box">${esc(state.selectedSnapshot)}</div></div>` : ""}
     `;
   } else {
@@ -584,7 +709,15 @@ function renderInspector() {
       </div>
       ${extractedHtml}
       <div class="field"><label>extracto</label><textarea id="iExcerpt" class="textarea" style="min-height:54px">${esc(bm.excerpt || "")}</textarea></div>
-      <div class="field"><label>nota markdown</label><textarea id="iNote" class="textarea">${esc(bm.note || "")}</textarea></div>
+      <div class="field">
+        <div class="note-label-row">
+          <label>nota markdown</label>
+          <button id="btnInspAttach" type="button" class="key note-attach-btn" title="Adjuntar imagen o archivo">📎 adjuntar</button>
+          <input id="iAttachFile" type="file" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.zip" hidden />
+        </div>
+        <textarea id="iNote" class="textarea" placeholder="escribe o pega imágenes (Ctrl+V) / arrastra archivos…">${esc(bm.note || "")}</textarea>
+        <div id="iNotePreview" class="note-attachments" hidden></div>
+      </div>
       <label class="check-label"><input id="iFav" type="checkbox" ${bm.favorite ? "checked" : ""} /> favorito</label>
       <div class="row">
         ${state.collections.length ? `<button id="btnInspAuto" class="key key-sm">auto-clasificar</button>` : ""}
@@ -595,6 +728,7 @@ function renderInspector() {
   }
 
   $("btnCloseInsp").onclick = closeInspector;
+  bindNoteMediaEditor($("iNote"), $("iNotePreview"), $("btnInspAttach"), $("iAttachFile"));
 
   if ($("btnInspAuto")) $("btnInspAuto").onclick = () => withButtonBusy($("btnInspAuto"), "clasificando…", async () => {
     const sugg = await api("/api/agent/organize", {
@@ -843,7 +977,15 @@ function openAddModal(prefill = null) {
       <div class="row"><input id="aUrl" class="input" value="${esc(data.url || "")}" placeholder="https://…" autofocus /><button id="aFetch" class="key key-sm" style="flex:0 0 auto">leer</button></div>
     </div>`}
     ${isNoteMode ? `<div class="field"><label>título (opcional)</label><input id="aTitle" class="input" value="${esc(data.title || "")}" placeholder="título de la nota…" /></div>` : ""}
-    <div class="field"><label>${isNoteMode ? "nota" : "nota / comentario rápido"}</label><textarea id="aNote" class="textarea" style="min-height:${isNoteMode ? "110px" : "64px"}" placeholder="${isNoteMode ? "escribe tu nota…" : "escribe una nota o contexto opcional…"}" ${isNoteMode ? "autofocus" : ""}>${esc(data.note || "")}</textarea></div>
+    <div class="field">
+      <div class="note-label-row">
+        <label>${isNoteMode ? "nota" : "nota / comentario rápido"}</label>
+        <button id="btnModalAttach" type="button" class="key note-attach-btn" title="Adjuntar imagen o archivo">📎 adjuntar</button>
+        <input id="aAttachFile" type="file" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.zip" hidden />
+      </div>
+      <textarea id="aNote" class="textarea" style="min-height:${isNoteMode ? "120px" : "64px"}" placeholder="${isNoteMode ? "escribe tu nota o pega imágenes (Ctrl+V) / arrastra archivos…" : "escribe una nota o pega imágenes (Ctrl+V)…"}" ${isNoteMode ? "autofocus" : ""}>${esc(data.note || "")}</textarea>
+      <div id="aNotePreview" class="note-attachments" hidden></div>
+    </div>
     ${hasCols ? `<div class="field"><label>colección</label><select id="aCol" class="select">${colOpts}</select></div>` : ""}
     ${isNoteMode ? "" : `<details class="details-box" ${hasAdvanced ? "open" : ""}>
       <summary>más opciones (título, extracto, copia markdown)</summary>
@@ -859,6 +1001,7 @@ function openAddModal(prefill = null) {
     </div>
   `);
   $("mX").onclick = closeModal;
+  bindNoteMediaEditor($("aNote"), $("aNotePreview"), $("btnModalAttach"), $("aAttachFile"));
   if ($("aFetch")) $("aFetch").onclick = () => withButtonBusy($("aFetch"), "leyendo…", async () => {
     const url = $("aUrl").value.trim();
     if (!url) { toast("introduce una url para leer metadatos"); return; }
