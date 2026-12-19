@@ -11,8 +11,8 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/matrix-3x3.svg" />
   <link rel="apple-touch-icon" href="./icons/matrix-3x3.svg" />
-  <link rel="stylesheet" href="./tokens.css?v=9" />
-  <link rel="stylesheet" href="./styles.css?v=9" />
+  <link rel="stylesheet" href="./tokens.css?v=10" />
+  <link rel="stylesheet" href="./styles.css?v=10" />
 </head>
 <body>
   <div class="shell">
@@ -72,6 +72,7 @@
         <div class="toolbar">
           <input id="searchInput" class="search-input" type="search"
                  placeholder="buscar… (/)" />
+          <button id="btnNewNote" class="key" type="button" title="Añadir nota manual">+ Nota</button>
           <div class="add-split" id="addSplit">
             <button id="btnAdd" class="key key-accent add-split-main" title="Añadir enlace o nota (n)">+ Añadir</button>
             <button id="btnAddMenu" class="key key-accent add-split-caret" title="Más formas de añadir">▾</button>
@@ -79,7 +80,7 @@
               <div class="popover-quick">
                 <input id="quickInput" class="input" type="text"
                        placeholder="pega una url o escribe una nota y pulsa Enter…" />
-                <button id="btnQuickSave" class="key key-accent key-sm" style="flex:0">guardar</button>
+                <button id="btnQuickSave" class="key key-accent key-sm" style="flex:0 0 auto">guardar</button>
               </div>
               <div class="popover-foot">
                 <select id="quickCol" class="ghost-select" title="Colección"></select>
@@ -140,7 +141,7 @@
 
   <div id="toast" class="toast"></div>
 
-  <script type="module" src="./js/app.js?v=9"></script>
+  <script type="module" src="./js/app.js?v=10"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {

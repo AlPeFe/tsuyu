@@ -370,6 +370,8 @@ button:disabled {
   color: var(--ink);
   cursor: pointer;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: transform 0.08s ease, border-color 0.12s ease;
 }
 
@@ -1079,6 +1081,8 @@ button:disabled {
 
 .row { display: flex; gap: 8px; align-items: center; min-width: 0; }
 .row > * { flex: 1; min-width: 0; }
+.row-end { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
+.row-between { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 
 .check-label {
   display: inline-flex;
