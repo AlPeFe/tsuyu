@@ -1,0 +1,15 @@
+services:
+  tsuyu:
+    build: .
+    container_name: tsuyu
+    restart: unless-stopped
+    ports:
+      - "${TSUYU_PORT:-8765}:8765"
+    environment:
+      TSUYU_REPO: "${TSUYU_REPO:?Set TSUYU_REPO=AlPeFe/tsuyu-vault}"
+      TSUYU_GITHUB_TOKEN: "${TSUYU_GITHUB_TOKEN:?Set GitHub PAT with repo scope}"
+      TSUYU_BRANCH: "${TSUYU_BRANCH:-main}"
+      TSUYU_API_KEY: "${TSUYU_API_KEY:-}"
+      TSUYU_AUTO_INIT: "${TSUYU_AUTO_INIT:-true}"
+      TSUYU_CORS_ORIGINS: "${TSUYU_CORS_ORIGINS:-*}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"

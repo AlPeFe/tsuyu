@@ -1,0 +1,759 @@
+/**
+ * tsuyu Web App — simple static UI backed directly by the .NET 10 server REST API (/api/*).
+ * Zero frameworks, zero GitHub PAT in browser storage.
+ */
+
+const API_KEY_STORAGE = "tsuyu_api_key_v1";
+
+const state = {
+  repo: "",
+  branch: "main",
+  headSha: "",
+  config: { ui: { theme: "light", viewMode: "list", sortBy: "created_desc" }, agent: { mode: "hybrid", llm: {} }, extension: {} },
+  collections: [],
+  filters: [],
+  items: [],
+  activeView: "all",
+  activeTag: null,
+  query: "",
+  selected: null,
+  selectedSnapshot: null,
+  bulkMode: false,
+  bulkIds: new Set(),
+};
+
+const $ = (id) => document.getElementById(id);
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function toast(msg, ms = 3000) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove("show"), ms);
+}
+
+function getApiKey() {
+  return localStorage.getItem(API_KEY_STORAGE) || "";
+}
+
+function setApiKey(k) {
+  if (!k) localStorage.removeItem(API_KEY_STORAGE);
+  else localStorage.setItem(API_KEY_STORAGE, k.trim());
+}
+
+function setLed(mode) {
+  const led = $("led");
+  led.className = `led ${mode === "err" ? "err" : mode === "busy" ? "busy" : ""}`;
+}
+
+async function api(path, { method = "GET", body = null } = {}) {
+  const headers = {};
+  const key = getApiKey();
+  if (key) headers.Authorization = `Bearer ${key}`;
+  if (body !== null) headers["Content-Type"] = "application/json";
+
+  const resp = await fetch(path, {
+    method,
+    headers,
+    body: body !== null ? JSON.stringify(body) : undefined,
+    cache: "no-store",
+  });
+
+  if (resp.status === 401) {
+    openApiKeyModal("El servidor requiere TSUYU_API_KEY.");
+    throw new Error("No autorizado (401)");
+  }
+
+  const text = await resp.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (!resp.ok) throw new Error((data && data.error) || text || `HTTP ${resp.status}`);
+  return data;
+}
+
+function applyThemeAndUi() {
+  const ui = state.config.ui || {};
+  const theme = ui.theme === "dark" ? "dark" : "light";
+  document.documentElement.dataset.theme = theme;
+  document.documentElement.style.colorScheme = theme;
+  $("btnTheme").textContent = theme === "dark" ? "dark" : "putty";
+  $("sortSelect").value = ui.sortBy || "created_desc";
+  for (const b of $("viewModes").querySelectorAll("button")) {
+    b.classList.toggle("active", b.dataset.mode === (ui.viewMode || "cards"));
+  }
+  $("bmGrid").className = `bm-grid mode-${ui.viewMode || "cards"}`;
+}
+
+async function saveUiPref(patch) {
+  state.config.ui = { ...(state.config.ui || {}), ...patch };
+  applyThemeAndUi();
+  try {
+    setLed("busy");
+    await api("/api/config", { method: "PUT", body: state.config });
+    toast("configuración guardada en GitHub (.tsuyu/config.json)");
+    setLed("ok");
+  } catch (err) {
+    setLed("err");
+    toast(`error: ${err.message}`);
+  }
+}
+
+async function syncState() {
+  setLed("busy");
+  try {
+    const data = await api("/api/state");
+    state.repo = data.repo || "";
+    state.branch = data.branch || "main";
+    state.headSha = data.headSha || "";
+    state.config = data.config || state.config;
+    state.collections = data.collections || [];
+    state.filters = data.filters || [];
+    state.items = data.items || [];
+    $("repoHeader").textContent = `${state.repo} @ ${state.headSha.slice(0, 7)}`;
+    $("repoFoot").textContent = `${state.repo} (${state.branch})`;
+    applyThemeAndUi();
+    renderAll();
+    setLed("ok");
+  } catch (err) {
+    setLed("err");
+    $("repoHeader").textContent = `sin conexión (${err.message})`;
+  }
+}
+
+function filterItems() {
+  const tokens = (state.query || "").trim().match(/"[^"]+"|\S+/g) || [];
+  const terms = [], tags = [], types = [], domains = [], flags = new Set();
+  for (const tok of tokens) {
+    const raw = tok.replace(/^"|"$/g, "");
+    const low = raw.toLowerCase();
+    if (raw.startsWith("#") && raw.length > 1) tags.push(low.slice(1));
+    else if (low.includes(":")) {
+      const [k, ...r] = low.split(":");
+      const v = r.join(":");
+      if (k === "tag") tags.push(v);
+      else if (k === "type") types.push(v);
+      else if (k === "domain" || k === "site") domains.push(v);
+      else if (k === "is" || k === "has") flags.add(`${k}:${v}`);
+      else terms.push(low);
+    } else terms.push(low);
+  }
+  if (state.activeTag) tags.push(state.activeTag.toLowerCase());
+
+  const out = state.items.filter((i) => {
+    if (state.activeView === "trash") { if (!i.trashed) return false; }
+    else if (i.trashed) return false;
+
+    if (state.activeView === "unsorted" && i.collectionId !== "unsorted") return false;
+    if (state.activeView === "favorites" && !i.favorite) return false;
+    if (state.activeView === "highlights" && (i.highlightCount || 0) <= 0) return false;
+    if (state.activeView.startsWith("col:") && i.collectionId !== state.activeView.slice(4)) return false;
+
+    const itags = (i.tags || []).map((t) => t.toLowerCase());
+    if (tags.length && !tags.every((t) => itags.includes(t))) return false;
+    if (types.length && !types.includes((i.type || "link").toLowerCase())) return false;
+    if (domains.length && !domains.some((d) => (i.domain || "").toLowerCase().includes(d))) return false;
+    if (flags.has("is:favorite") && !i.favorite) return false;
+    if (flags.has("is:untagged") && itags.length > 0) return false;
+    if (flags.has("has:highlights") && (i.highlightCount || 0) <= 0) return false;
+    if (flags.has("has:note") && !i.hasNote) return false;
+    if (flags.has("has:snapshot") && !i.hasSnapshot) return false;
+
+    if (terms.length) {
+      const hay = `${i.title} ${i.url} ${i.domain} ${i.excerpt} ${itags.join(" ")}`.toLowerCase();
+      if (!terms.every((t) => hay.includes(t))) return false;
+    }
+    return true;
+  });
+
+  const sortBy = state.config.ui?.sortBy || "created_desc";
+  const sorters = {
+    created_desc: (a, b) => (b.created || "").localeCompare(a.created || ""),
+    created_asc: (a, b) => (a.created || "").localeCompare(b.created || ""),
+    title_asc: (a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }),
+    title_desc: (a, b) => (b.title || "").localeCompare(a.title || "", undefined, { sensitivity: "base" }),
+    domain_asc: (a, b) => (a.domain || "").localeCompare(b.domain || "", undefined, { sensitivity: "base" }),
+  };
+  out.sort(sorters[sortBy] || sorters.created_desc);
+  return out;
+}
+
+function renderAll() {
+  renderSidebar();
+  renderGrid();
+}
+
+function renderSidebar() {
+  const active = state.items.filter((i) => !i.trashed);
+  const trashed = state.items.filter((i) => i.trashed);
+
+  const sys = [
+    { id: "all", code: "ALL", label: "Todos", count: active.length },
+    { id: "unsorted", code: "INB", label: "Sin ordenar", count: active.filter((i) => i.collectionId === "unsorted").length },
+    { id: "favorites", code: "FAV", label: "Favoritos", count: active.filter((i) => i.favorite).length },
+    { id: "highlights", code: "HL", label: "Destacados", count: active.filter((i) => (i.highlightCount || 0) > 0).length },
+    { id: "trash", code: "DEL", label: "Papelera", count: trashed.length },
+  ];
+
+  $("systemNav").innerHTML = sys
+    .map(
+      (s) => `<button class="nav-btn ${state.activeView === s.id && !state.activeTag ? "active" : ""}" data-view="${s.id}">
+        <span class="pill">${s.code}</span>
+        <span class="nav-label">${esc(s.label)}</span>
+        <span class="nav-count">${s.count}</span>
+      </button>`
+    )
+    .join("");
+
+  const parents = state.collections.filter((c) => !c.parentId);
+  const children = new Map();
+  for (const c of state.collections) {
+    if (c.parentId) {
+      if (!children.has(c.parentId)) children.set(c.parentId, []);
+      children.get(c.parentId).push(c);
+    }
+  }
+  const ordered = [];
+  for (const p of parents) {
+    ordered.push({ ...p, nested: false });
+    for (const ch of children.get(p.id) || []) ordered.push({ ...ch, nested: true });
+  }
+  const seen = new Set(ordered.map((x) => x.id));
+  for (const c of state.collections) if (!seen.has(c.id)) ordered.push({ ...c, nested: false });
+
+  $("collectionsNav").innerHTML = ordered
+    .map((c) => {
+      const cnt = active.filter((i) => i.collectionId === c.id).length;
+      const vid = `col:${c.id}`;
+      const pillClass = c.pill ? `pill-${esc(c.pill)}` : "pill-teal";
+      return `<button class="nav-btn ${c.nested ? "nested" : ""} ${state.activeView === vid ? "active" : ""}" data-view="${vid}">
+        <span class="pill ${pillClass}">${esc(c.icon || "ARC")}</span>
+        <span class="nav-label">${esc(c.title)}</span>
+        <span class="nav-count">${cnt}</span>
+      </button>`;
+    })
+    .join("");
+
+  $("filtersNav").innerHTML = state.filters
+    .map(
+      (f) => `<button class="nav-btn" data-fq="${esc(f.query)}">
+        <span class="pill">${esc(f.tag || "FLT")}</span>
+        <span class="nav-label">${esc(f.name)}</span>
+      </button>`
+    )
+    .join("");
+
+  const tagCounts = new Map();
+  for (const i of active) for (const t of i.tags || []) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+  const sortedTags = Array.from(tagCounts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  $("tagsNav").innerHTML = sortedTags.length
+    ? sortedTags.map(([t, n]) => `<button class="tag-chip ${state.activeTag === t ? "active" : ""}" data-tag="${esc(t)}">#${esc(t)} (${n})</button>`).join("")
+    : `<span style="font-size:11.5px;color:var(--muted)">sin etiquetas</span>`;
+
+  $("bulkCol").innerHTML =
+    `<option value="unsorted">Sin ordenar</option>` +
+    state.collections.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("");
+}
+
+function viewHeading() {
+  if (state.activeTag) return `#${state.activeTag.toUpperCase()}`;
+  const map = { all: "TODOS", unsorted: "SIN ORDENAR", favorites: "FAVORITOS", highlights: "DESTACADOS", trash: "PAPELERA" };
+  if (map[state.activeView]) return map[state.activeView];
+  if (state.activeView.startsWith("col:")) {
+    const col = state.collections.find((c) => c.id === state.activeView.slice(4));
+    return (col?.title || "COLECCIÓN").toUpperCase();
+  }
+  return "MARCADORES";
+}
+
+function thumbUrlFor(item) {
+  if (item.thumbnailPath) {
+    const key = getApiKey();
+    const q = key ? `?key=${encodeURIComponent(key)}` : "";
+    return `/api/thumbnails/${encodeURIComponent(item.id)}${q}`;
+  }
+  return item.cover || "";
+}
+
+function renderThumbHtml(item) {
+  const src = thumbUrlFor(item);
+  const shortDom = (item.domain || "web").split(".")[0].slice(0, 8);
+  const fallback = `<div class="bm-thumb-fallback">${item.favicon ? `<img src="${esc(item.favicon)}" alt="" onerror="this.remove()" />` : ""}<span>${esc(shortDom)}</span></div>`;
+  if (!src) return `<div class="bm-thumb">${fallback}</div>`;
+  return `<div class="bm-thumb"><img class="bm-cover" src="${esc(src)}" alt="" loading="lazy" onerror="this.parentElement.innerHTML='${fallback.replace(/'/g, "\\'")}'" /></div>`;
+}
+
+function renderGrid() {
+  const list = filterItems();
+  $("viewTitle").textContent = viewHeading();
+  $("viewCount").textContent = String(list.length);
+  const colMap = new Map(state.collections.map((c) => [c.id, c]));
+
+  if (!list.length) {
+    $("bmGrid").innerHTML = `<div class="empty" style="grid-column:1/-1">Sin marcadores en esta vista. Pulsa <strong>+ guardar url</strong> o captura desde Firefox.</div>`;
+    return;
+  }
+
+  $("bmGrid").innerHTML = list
+    .map((item) => {
+      const col = colMap.get(item.collectionId);
+      const sel = state.bulkMode ? state.bulkIds.has(item.id) : state.selected?.id === item.id;
+      return `<article class="bm-card ${sel ? "selected" : ""}" data-id="${esc(item.id)}">
+        ${renderThumbHtml(item)}
+        <div class="bm-body">
+          <div class="bm-title-row">
+            ${state.bulkMode ? `<input type="checkbox" ${state.bulkIds.has(item.id) ? "checked" : ""} />` : ""}
+            ${item.favicon ? `<img class="bm-favicon" src="${esc(item.favicon)}" alt="" onerror="this.remove()" />` : ""}
+            <div class="bm-title">${item.favorite ? "★ " : ""}${esc(item.title)}</div>
+          </div>
+          ${item.firstHighlight ? `<div class="bm-hl-snippet">${esc(item.firstHighlight)}</div>` : ""}
+          ${item.excerpt ? `<div class="bm-excerpt">${esc(item.excerpt)}</div>` : ""}
+          ${(item.tags || []).length ? `<div class="bm-tags">${item.tags.slice(0, 5).map((t) => `<span class="tag-badge">#${esc(t)}</span>`).join("")}</div>` : ""}
+          <div class="bm-meta">
+            ${col ? `<span class="pill pill-${esc(col.pill || "teal")}">${esc(col.icon || col.id)}</span>` : `<span class="pill">INB</span>`}
+            <span>${esc(item.domain)}</span>
+            ${item.highlightCount ? `<span>hl:${item.highlightCount}</span>` : ""}
+            ${item.hasSnapshot ? `<span>md</span>` : ""}
+            <span>${esc((item.created || "").slice(0, 10))}</span>
+            <a href="${esc(item.url)}" target="_blank" rel="noopener" style="margin-left:auto" onclick="event.stopPropagation()">abrir ↗</a>
+          </div>
+        </div>
+      </article>`;
+    })
+    .join("");
+}
+
+async function openInspector(id) {
+  setLed("busy");
+  try {
+    const bm = await api(`/api/bookmarks/${encodeURIComponent(id)}?includeSnapshot=true`);
+    state.selected = bm;
+    state.selectedSnapshot = bm.snapshotMarkdown || null;
+    $("workspace").classList.add("inspector-open");
+    renderInspector();
+    renderGrid();
+    setLed("ok");
+  } catch (err) {
+    setLed("err");
+    toast(`error: ${err.message}`);
+  }
+}
+
+function closeInspector() {
+  state.selected = null;
+  state.selectedSnapshot = null;
+  $("workspace").classList.remove("inspector-open");
+  renderGrid();
+}
+
+function renderInspector() {
+  const bm = state.selected;
+  if (!bm) return;
+  const colOpts = `<option value="unsorted" ${bm.collectionId === "unsorted" ? "selected" : ""}>Sin ordenar</option>` +
+    state.collections.map((c) => `<option value="${esc(c.id)}" ${bm.collectionId === c.id ? "selected" : ""}>${esc(c.title)}</option>`).join("");
+  const types = ["link", "article", "video", "image", "document", "audio"];
+
+  const thumbSrc = thumbUrlFor(bm);
+
+  $("inspector").innerHTML = `
+    <div class="modal-hdr">
+      <h2>detalle</h2>
+      <div style="display:flex;gap:6px">
+        <button id="btnRecapture" class="key key-sm" title="Capturar mini vista previa">captura</button>
+        ${state.repo ? `<a class="key key-sm" href="https://github.com/${esc(state.repo)}/blob/${esc(state.branch)}/bookmarks/items/${esc(bm.id)}.json" target="_blank" rel="noopener">github ↗</a>` : ""}
+        <button id="btnCloseInsp" class="key key-sm">x</button>
+      </div>
+    </div>
+    ${thumbSrc ? `<div class="insp-thumb-wrap"><img src="${esc(thumbSrc)}" alt="" onerror="this.parentElement.remove()" /></div>` : ""}
+    <div class="field"><label>título</label><input id="iTitle" class="input" value="${esc(bm.title)}" /></div>
+    <div class="field"><label>url</label><input id="iUrl" class="input" value="${esc(bm.url)}" /></div>
+    <div class="row">
+      <div class="field"><label>colección</label><select id="iCol" class="select">${colOpts}</select></div>
+      <div class="field"><label>tipo</label><select id="iType" class="select">${types.map((t) => `<option value="${t}" ${bm.type === t ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+    </div>
+    <div class="field"><label>etiquetas</label><input id="iTags" class="input" value="${esc((bm.tags || []).join(", "))}" /></div>
+    <div class="field"><label>extracto</label><textarea id="iExcerpt" class="textarea" style="min-height:54px">${esc(bm.excerpt || "")}</textarea></div>
+    <div class="field"><label>nota markdown</label><textarea id="iNote" class="textarea">${esc(bm.note || "")}</textarea></div>
+    <label style="display:flex;align-items:center;gap:6px"><input id="iFav" type="checkbox" ${bm.favorite ? "checked" : ""} /> favorito</label>
+    <div class="row">
+      <button id="btnInspAuto" class="key key-sm">auto-organizar</button>
+      <button id="btnInspSave" class="key key-sm key-accent">guardar</button>
+    </div>
+    <div class="field">
+      <label>destacados (${(bm.highlights || []).length})</label>
+      ${(bm.highlights || []).map((h) => `<div class="hl-card"><div>"${esc(h.text)}"</div><button class="key key-sm" style="align-self:flex-end" data-del-hl="${esc(h.id)}">quitar</button></div>`).join("") || `<span style="font-size:11.5px;color:var(--muted)">sin destacados</span>`}
+      <div class="row" style="margin-top:4px">
+        <input id="iNewHl" class="input" placeholder="añadir texto destacado…" />
+        <button id="btnAddHl" class="key key-sm" style="flex:0">+</button>
+      </div>
+    </div>
+    ${state.selectedSnapshot ? `<div class="field"><label>copia markdown</label><div class="snapshot-box">${esc(state.selectedSnapshot)}</div></div>` : ""}
+    <div class="row">
+      ${bm.trashed
+        ? `<button id="btnRestore" class="key key-sm">restaurar</button><button id="btnDelPerm" class="key key-sm key-danger">borrar definitivo</button>`
+        : `<button id="btnTrash" class="key key-sm key-danger">mover a papelera</button>`}
+    </div>
+  `;
+
+  $("btnCloseInsp").onclick = closeInspector;
+
+  $("btnRecapture").onclick = async () => {
+    $("btnRecapture").disabled = true;
+    try {
+      await api(`/api/bookmarks/${encodeURIComponent(bm.id)}/thumbnail`, { method: "POST", body: {} });
+      toast("mini captura actualizada en GitHub");
+      await syncState();
+      openInspector(bm.id);
+    } catch (err) {
+      toast(`error: ${err.message}`);
+      $("btnRecapture").disabled = false;
+    }
+  };
+
+  $("btnInspAuto").onclick = async () => {
+    const sugg = await api("/api/agent/organize", {
+      method: "POST",
+      body: {
+        url: $("iUrl").value,
+        title: $("iTitle").value,
+        excerpt: $("iExcerpt").value,
+        note: $("iNote").value,
+        tags: $("iTags").value.split(",").map((s) => s.trim()).filter(Boolean),
+      },
+    });
+    $("iCol").value = sugg.collectionId;
+    $("iTags").value = (sugg.tags || []).join(", ");
+    $("iType").value = sugg.type;
+    toast(`agente (${sugg.engine}): ${sugg.collectionId}`);
+  };
+
+  $("btnInspSave").onclick = async () => {
+    const payload = {
+      title: $("iTitle").value,
+      url: $("iUrl").value,
+      collectionId: $("iCol").value,
+      type: $("iType").value,
+      tags: $("iTags").value.split(",").map((s) => s.trim()).filter(Boolean),
+      excerpt: $("iExcerpt").value,
+      note: $("iNote").value,
+      favorite: $("iFav").checked,
+      highlights: bm.highlights || [],
+    };
+    const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: payload });
+    state.selected = res.bookmark;
+    toast(`guardado (${res.commit.commitSha.slice(0, 7)})`);
+    await syncState();
+    renderInspector();
+  };
+
+  $("btnAddHl").onclick = async () => {
+    const text = $("iNewHl").value.trim();
+    if (!text) return;
+    bm.highlights = [...(bm.highlights || []), { id: `hl_${Date.now()}`, text, note: "", color: "#f4d35e", created: new Date().toISOString() }];
+    const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { highlights: bm.highlights } });
+    state.selected = res.bookmark;
+    await syncState();
+    renderInspector();
+  };
+
+  for (const b of $("inspector").querySelectorAll("[data-del-hl]")) {
+    b.onclick = async () => {
+      bm.highlights = (bm.highlights || []).filter((h) => h.id !== b.dataset.delHl);
+      const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { highlights: bm.highlights } });
+      state.selected = res.bookmark;
+      await syncState();
+      renderInspector();
+    };
+  }
+
+  if ($("btnTrash")) $("btnTrash").onclick = async () => { await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "DELETE" }); closeInspector(); await syncState(); };
+  if ($("btnRestore")) $("btnRestore").onclick = async () => { await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { trashed: false } }); await syncState(); openInspector(bm.id); };
+  if ($("btnDelPerm")) $("btnDelPerm").onclick = async () => { await api(`/api/bookmarks/${encodeURIComponent(bm.id)}?permanent=true`, { method: "DELETE" }); closeInspector(); await syncState(); };
+}
+
+function openModal(html) {
+  $("modalBox").innerHTML = html;
+  $("modalBackdrop").classList.add("open");
+}
+
+function closeModal() {
+  $("modalBackdrop").classList.remove("open");
+}
+
+function openApiKeyModal(notice = "") {
+  openModal(`
+    <div class="modal-hdr"><h2>clave api del servidor</h2><button id="mX" class="key key-sm">x</button></div>
+    ${notice ? `<div style="font-size:12px;color:var(--danger)">${esc(notice)}</div>` : ""}
+    <div class="field">
+      <label>TSUYU_API_KEY (si el contenedor Docker usa autenticación)</label>
+      <input id="kVal" class="input" type="password" value="${esc(getApiKey())}" placeholder="deja vacío si no hay clave configurada" />
+    </div>
+    <div class="row" style="justify-content:flex-end">
+      <button id="mSave" class="key key-accent" style="flex:0">guardar y conectar</button>
+    </div>
+  `);
+  $("mX").onclick = closeModal;
+  $("mSave").onclick = async () => {
+    setApiKey($("kVal").value);
+    closeModal();
+    await syncState();
+  };
+}
+
+function openAddModal() {
+  const colOpts = `<option value="unsorted">Sin ordenar</option>` +
+    state.collections.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("");
+  openModal(`
+    <div class="modal-hdr"><h2>guardar url</h2><button id="mX" class="key key-sm">x</button></div>
+    <div class="field">
+      <label>url</label>
+      <div class="row"><input id="aUrl" class="input" placeholder="https://…" autofocus /><button id="aFetch" class="key key-sm" style="flex:0">leer</button></div>
+    </div>
+    <div class="field"><label>título</label><input id="aTitle" class="input" /></div>
+    <div class="row">
+      <div class="field"><label>colección</label><select id="aCol" class="select">${colOpts}</select></div>
+      <div class="field"><label>etiquetas</label><input id="aTags" class="input" placeholder="dotnet, mcp, docs" /></div>
+    </div>
+    <div class="field"><label>extracto</label><textarea id="aExcerpt" class="textarea" style="min-height:54px"></textarea></div>
+    <div class="field"><label>nota markdown</label><textarea id="aNote" class="textarea" style="min-height:54px"></textarea></div>
+    <div class="row">
+      <label><input id="aAuto" type="checkbox" checked /> auto-organizar</label>
+      <label><input id="aSnap" type="checkbox" checked /> copia markdown</label>
+    </div>
+    <div class="row" style="justify-content:flex-end">
+      <button id="aSave" class="key key-accent" style="flex:0">guardar en github</button>
+    </div>
+  `);
+  $("mX").onclick = closeModal;
+  $("aFetch").onclick = async () => {
+    const meta = await api("/api/fetch-metadata", { method: "POST", body: { url: $("aUrl").value, snapshot: false } });
+    if (!$("aTitle").value) $("aTitle").value = meta.title || "";
+    if (!$("aExcerpt").value) $("aExcerpt").value = meta.excerpt || "";
+  };
+  $("aSave").onclick = async () => {
+    const url = $("aUrl").value.trim();
+    if (!url) return;
+    $("aSave").disabled = true;
+    try {
+      const res = await api("/api/bookmarks", {
+        method: "POST",
+        body: {
+          url,
+          title: $("aTitle").value.trim() || undefined,
+          excerpt: $("aExcerpt").value.trim() || undefined,
+          note: $("aNote").value.trim(),
+          collectionId: $("aCol").value,
+          tags: $("aTags").value.split(",").map((s) => s.trim()).filter(Boolean),
+          autoOrganize: $("aAuto").checked,
+          saveSnapshot: $("aSnap").checked,
+          fetchMetadata: true,
+          source: "web",
+        },
+      });
+      toast(`guardado (${res.commit.commitSha.slice(0, 7)})`);
+      closeModal();
+      await syncState();
+    } catch (err) {
+      toast(`error: ${err.message}`);
+      $("aSave").disabled = false;
+    }
+  };
+}
+
+function openNewColModal() {
+  const pills = ["teal", "violet", "sky", "amber", "coral", "lime"];
+  openModal(`
+    <div class="modal-hdr"><h2>nueva colección</h2><button id="mX" class="key key-sm">x</button></div>
+    <div class="row">
+      <div class="field" style="flex:0 0 84px"><label>código</label><input id="cIcon" class="input" value="ARC" maxlength="4" /></div>
+      <div class="field"><label>nombre</label><input id="cTitle" class="input" placeholder="Infraestructura" /></div>
+    </div>
+    <div class="field"><label>pill de color</label><select id="cPill" class="select">${pills.map((p) => `<option value="${p}">${p}</option>`).join("")}</select></div>
+    <div class="field"><label>descripción (para el agente)</label><input id="cDesc" class="input" /></div>
+    <div class="row" style="justify-content:flex-end"><button id="cSave" class="key key-accent" style="flex:0">crear</button></div>
+  `);
+  $("mX").onclick = closeModal;
+  $("cSave").onclick = async () => {
+    const title = $("cTitle").value.trim();
+    if (!title) return;
+    const id = title.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-|-$/g, "");
+    await api("/api/collections", {
+      method: "POST",
+      body: { id, title, icon: $("cIcon").value.trim().toUpperCase() || "ARC", pill: $("cPill").value, description: $("cDesc").value.trim() },
+    });
+    toast(`colección "${title}" creada`);
+    closeModal();
+    await syncState();
+  };
+}
+
+function openConfigModal() {
+  const c = state.config;
+  openModal(`
+    <div class="modal-hdr"><h2>configuración (.tsuyu/config.json)</h2><button id="mX" class="key key-sm">x</button></div>
+    <div class="row">
+      <div class="field"><label>tema</label><select id="cfgTheme" class="select"><option value="light" ${c.ui?.theme !== "dark" ? "selected" : ""}>putty (claro)</option><option value="dark" ${c.ui?.theme === "dark" ? "selected" : ""}>charcoal (oscuro)</option></select></div>
+      <div class="field"><label>modo agente</label><select id="cfgMode" class="select"><option value="hybrid" ${c.agent?.mode === "hybrid" ? "selected" : ""}>hybrid</option><option value="heuristic" ${c.agent?.mode === "heuristic" ? "selected" : ""}>heuristic</option><option value="llm" ${c.agent?.mode === "llm" ? "selected" : ""}>llm</option></select></div>
+    </div>
+    <div class="row">
+      <div class="field"><label>proveedor llm</label><select id="cfgProv" class="select"><option value="openai_compatible" ${c.agent?.llm?.provider === "openai_compatible" ? "selected" : ""}>openai_compatible</option><option value="ollama" ${c.agent?.llm?.provider === "ollama" ? "selected" : ""}>ollama</option><option value="none" ${c.agent?.llm?.provider === "none" ? "selected" : ""}>none</option></select></div>
+      <div class="field"><label>modelo</label><input id="cfgModel" class="input" value="${esc(c.agent?.llm?.model || "")}" /></div>
+    </div>
+    <div class="field"><label>endpoint llm</label><input id="cfgBase" class="input" value="${esc(c.agent?.llm?.baseUrl || "")}" /></div>
+    <div class="field"><label>dns público del servidor (referencia para extensión)</label><input id="cfgDns" class="input" value="${esc(c.extension?.serverUrl || location.origin)}" /></div>
+    <div class="row" style="justify-content:flex-end"><button id="cfgSave" class="key key-accent" style="flex:0">guardar en github</button></div>
+  `);
+  $("mX").onclick = closeModal;
+  $("cfgSave").onclick = async () => {
+    state.config.ui.theme = $("cfgTheme").value;
+    state.config.agent.mode = $("cfgMode").value;
+    state.config.agent.llm.provider = $("cfgProv").value;
+    state.config.agent.llm.model = $("cfgModel").value.trim();
+    state.config.agent.llm.baseUrl = $("cfgBase").value.trim();
+    state.config.extension = { ...(state.config.extension || {}), serverUrl: $("cfgDns").value.trim() };
+    await api("/api/config", { method: "PUT", body: state.config });
+    applyThemeAndUi();
+    toast("configuración sincronizada en GitHub");
+    closeModal();
+  };
+}
+
+function openAgentModal() {
+  openModal(`
+    <div class="modal-hdr"><h2>agente tsuyu</h2><button id="mX" class="key key-sm">x</button></div>
+    <div class="row">
+      <button id="agTriage" class="key key-accent">organizar sin ordenar</button>
+      <button id="agAudit" class="key">auditar duplicados</button>
+    </div>
+    <div class="field">
+      <label>consultar archivo</label>
+      <div class="row"><input id="agQ" class="input" placeholder="¿qué tengo sobre mcp, dotnet o firefox?" /><button id="agAsk" class="key" style="flex:0">buscar</button></div>
+    </div>
+    <div id="agOut" class="agent-out">elige una acción del agente.</div>
+  `);
+  $("mX").onclick = closeModal;
+  $("agTriage").onclick = async () => {
+    $("agOut").textContent = "ejecutando triage…";
+    const r = await api("/api/agent/triage", { method: "POST", body: { dryRun: false } });
+    $("agOut").innerHTML = `analizados: ${r.scanned} · modificados: ${r.changed}` +
+      (r.proposals || []).map((p) => `<div>- ${esc(p.title)} → <strong>${esc(p.after.collectionId)}</strong></div>`).join("");
+    await syncState();
+  };
+  $("agAudit").onclick = async () => {
+    $("agOut").textContent = "auditando…";
+    const r = await api("/api/agent/audit", { method: "POST", body: { checkLinks: false, dedupe: false } });
+    $("agOut").innerHTML = `activos: ${r.totalActive} · duplicados: ${(r.duplicates || []).length} · sin etiquetas: ${r.untaggedCount} · sin ordenar: ${r.unsortedCount}` +
+      ((r.duplicates || []).length ? `<div style="margin-top:8px"><button id="agDedupe" class="key key-sm">mover duplicados a papelera</button></div>` : "");
+    if ($("agDedupe")) $("agDedupe").onclick = async () => { await api("/api/agent/audit", { method: "POST", body: { dedupe: true } }); toast("duplicados movidos a papelera"); await syncState(); };
+  };
+  $("agAsk").onclick = async () => {
+    const q = $("agQ").value.trim();
+    if (!q) return;
+    const r = await api("/api/agent/ask", { method: "POST", body: { question: q } });
+    $("agOut").innerHTML = (r.matches || []).length
+      ? r.matches.map((m) => `<div style="margin-bottom:6px"><a href="${esc(m.url)}" target="_blank" rel="noopener"><strong>${esc(m.title)}</strong></a> [${m.score}]<div style="color:var(--muted)">${esc(m.excerpt || "")}</div></div>`).join("")
+      : "sin coincidencias.";
+  };
+}
+
+function openImportExportModal() {
+  openModal(`
+    <div class="modal-hdr"><h2>importar / exportar</h2><button id="mX" class="key key-sm">x</button></div>
+    <div class="field">
+      <label>importar (raindrop .csv, firefox .html o .json)</label>
+      <input id="impF" type="file" accept=".csv,.html,.htm,.json" class="input" />
+      <button id="impGo" class="key key-accent key-sm" style="align-self:flex-start;margin-top:6px">importar</button>
+    </div>
+    <div class="field">
+      <label>exportar</label>
+      <div class="row">
+        <button class="key key-sm" data-exp="json">json</button>
+        <button class="key key-sm" data-exp="html">html</button>
+        <button class="key key-sm" data-exp="markdown">markdown</button>
+      </div>
+    </div>
+  `);
+  $("mX").onclick = closeModal;
+  $("impGo").onclick = async () => {
+    const f = $("impF").files?.[0];
+    if (!f) return;
+    const content = await f.text();
+    const res = await api("/api/bookmarks/import", { method: "POST", body: { filename: f.name, content } });
+    toast(`importados ${res.imported} marcadores`);
+    closeModal();
+    await syncState();
+  };
+  for (const b of $("modalBox").querySelectorAll("[data-exp]")) {
+    b.onclick = async () => {
+      const fmt = b.dataset.exp;
+      const headers = getApiKey() ? { Authorization: `Bearer ${getApiKey()}` } : {};
+      const resp = await fetch(`/api/bookmarks/export?format=${fmt}`, { headers });
+      const blob = await resp.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `tsuyu-export.${fmt === "markdown" ? "md" : fmt}`;
+      a.click();
+    };
+  }
+}
+
+function startClock() {
+  const fmt = new Intl.DateTimeFormat("es-ES", { timeZone: "Europe/Madrid", hour: "2-digit", minute: "2-digit", hour12: false });
+  const tick = () => { $("clockMadrid").textContent = `${fmt.format(new Date())} MAD`; };
+  tick();
+  setInterval(tick, 30000);
+}
+
+function bindEvents() {
+  $("systemNav").onclick = (e) => { const b = e.target.closest("[data-view]"); if (b) { state.activeView = b.dataset.view; state.activeTag = null; renderAll(); } };
+  $("collectionsNav").onclick = (e) => { const b = e.target.closest("[data-view]"); if (b) { state.activeView = b.dataset.view; state.activeTag = null; renderAll(); } };
+  $("filtersNav").onclick = (e) => { const b = e.target.closest("[data-fq]"); if (b) { state.query = b.dataset.fq; $("searchInput").value = state.query; state.activeView = "all"; state.activeTag = null; renderAll(); } };
+  $("tagsNav").onclick = (e) => { const b = e.target.closest("[data-tag]"); if (b) { state.activeTag = state.activeTag === b.dataset.tag ? null : b.dataset.tag; renderAll(); } };
+  $("searchInput").oninput = (e) => { state.query = e.target.value; renderGrid(); };
+  $("sortSelect").onchange = (e) => saveUiPref({ sortBy: e.target.value });
+  $("viewModes").onclick = (e) => { const b = e.target.closest("button[data-mode]"); if (b) saveUiPref({ viewMode: b.dataset.mode }); };
+  $("btnTheme").onclick = () => saveUiPref({ theme: state.config.ui?.theme === "dark" ? "light" : "dark" });
+
+  $("bmGrid").onclick = (e) => {
+    const card = e.target.closest(".bm-card");
+    if (!card) return;
+    const id = card.dataset.id;
+    if (state.bulkMode) {
+      if (state.bulkIds.has(id)) state.bulkIds.delete(id); else state.bulkIds.add(id);
+      $("bulkCount").textContent = `${state.bulkIds.size} sel.`;
+      renderGrid();
+      return;
+    }
+    openInspector(id);
+  };
+
+  $("btnBulkToggle").onclick = () => { state.bulkMode = !state.bulkMode; state.bulkIds.clear(); $("bulkBar").classList.toggle("visible", state.bulkMode); renderGrid(); };
+  $("btnBulkCancel").onclick = () => { state.bulkMode = false; state.bulkIds.clear(); $("bulkBar").classList.remove("visible"); renderGrid(); };
+  $("btnBulkMove").onclick = async () => { await api("/api/bookmarks/bulk", { method: "POST", body: { ids: [...state.bulkIds], action: "move", collectionId: $("bulkCol").value } }); $("btnBulkCancel").click(); await syncState(); };
+  $("btnBulkTag").onclick = async () => { const raw = prompt("Etiquetas (coma):"); if (!raw) return; await api("/api/bookmarks/bulk", { method: "POST", body: { ids: [...state.bulkIds], action: "addTags", tags: raw.split(",").map((s) => s.trim()) } }); $("btnBulkCancel").click(); await syncState(); };
+  $("btnBulkTrash").onclick = async () => { await api("/api/bookmarks/bulk", { method: "POST", body: { ids: [...state.bulkIds], action: "trash" } }); $("btnBulkCancel").click(); await syncState(); };
+
+  $("btnAdd").onclick = openAddModal;
+  $("btnNewCol").onclick = openNewColModal;
+  $("btnConfig").onclick = openConfigModal;
+  $("btnAgent").onclick = openAgentModal;
+  $("btnImportExport").onclick = openImportExportModal;
+  $("btnSync").onclick = syncState;
+  $("btnApiKey").onclick = () => openApiKeyModal();
+  $("modalBackdrop").onclick = (e) => { if (e.target === $("modalBackdrop")) closeModal(); };
+
+  document.addEventListener("keydown", (e) => {
+    if (e.target.matches("input, textarea, select")) { if (e.key === "Escape") e.target.blur(); return; }
+    if (e.key === "/") { e.preventDefault(); $("searchInput").focus(); }
+    else if (e.key === "n") { e.preventDefault(); openAddModal(); }
+    else if (e.key === "r") { e.preventDefault(); syncState(); }
+    else if (e.key === "Escape") { closeModal(); closeInspector(); }
+  });
+}
+
+startClock();
+bindEvents();
+syncState();

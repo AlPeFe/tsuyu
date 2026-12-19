@@ -1,0 +1,71 @@
+{
+  "manifest_version": 3,
+  "name": "tsuyu — archivo de marcadores",
+  "short_name": "tsuyu",
+  "version": "1.0.0",
+  "description": "Captura marcadores, highlights y copias Markdown hacia tu servidor Docker tsuyu por DNS (respaldado en GitHub privado).",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "tsuyu@alpefe.me",
+      "strict_min_version": "115.0"
+    }
+  },
+  "icons": {
+    "48": "icons/matrix-3x3.svg",
+    "96": "icons/matrix-3x3.svg"
+  },
+  "permissions": [
+    "activeTab",
+    "tabs",
+    "storage",
+    "contextMenus",
+    "notifications",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "action": {
+    "default_title": "Guardar en tsuyu",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "48": "icons/matrix-3x3.svg",
+      "96": "icons/matrix-3x3.svg"
+    }
+  },
+  "sidebar_action": {
+    "default_title": "tsuyu",
+    "default_panel": "sidebar/sidebar.html",
+    "default_icon": "icons/matrix-3x3.svg"
+  },
+  "options_ui": {
+    "page": "options/options.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "scripts": ["background/background.js"],
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content/content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "Abrir captura rápida de tsuyu"
+    },
+    "toggle-sidebar": {
+      "suggested_key": {
+        "default": "Alt+Shift+G"
+      },
+      "description": "Abrir/cerrar panel lateral de tsuyu"
+    }
+  }
+}

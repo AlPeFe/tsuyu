@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>tsuyu — archivo de marcadores</title>
+  <link rel="icon" type="image/svg+xml" href="./icons/matrix-3x3.svg" />
+  <link rel="stylesheet" href="./tokens.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <!-- Keitai-style unified top status bar -->
+    <header class="status-bar">
+      <div class="brand-lockup">
+        <img src="./icons/matrix-3x3.svg" alt="tsuyu" />
+        <span class="brand-name">tsuyu</span>
+        <span class="pill pill-teal">ARC</span>
+        <span class="pill pill-sky">private</span>
+      </div>
+
+      <div class="status-meta">
+        <span id="led" class="led"></span>
+        <span id="repoHeader">conectando…</span>
+        <span id="clockMadrid">--:--</span>
+        <button id="btnTheme" class="key key-sm" title="Cambiar putty / dark (guardado en GitHub)">putty</button>
+        <button id="btnApiKey" class="key key-sm" title="Clave API del servidor">clave</button>
+      </div>
+    </header>
+
+    <div id="workspace" class="workspace">
+      <!-- Left Sidebar -->
+      <aside class="sidebar">
+        <div class="sidebar-scroll">
+          <div id="systemNav"></div>
+
+          <div class="sec-hdr">
+            <span>colecciones</span>
+            <button id="btnNewCol" class="key key-sm" title="Nueva colección">+</button>
+          </div>
+          <div id="collectionsNav"></div>
+
+          <div class="sec-hdr"><span>filtros</span></div>
+          <div id="filtersNav"></div>
+
+          <div class="sec-hdr"><span>etiquetas</span></div>
+          <div id="tagsNav" class="tag-cloud"></div>
+        </div>
+
+        <div class="sidebar-foot">
+          <div class="vault-line">
+            <span id="repoFoot" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">—</span>
+          </div>
+          <div class="row">
+            <button id="btnSync" class="key key-sm">sync</button>
+            <button id="btnConfig" class="key key-sm">config</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Column -->
+      <main class="main">
+        <div class="toolbar">
+          <input id="searchInput" class="search-input" type="search"
+                 placeholder="buscar… #tag  type:video  domain:github.com  is:favorite  has:highlights  (/)" />
+          <button id="btnAgent" class="key">agente</button>
+          <button id="btnImportExport" class="key">imp/exp</button>
+          <button id="btnAdd" class="key key-accent">+ guardar url</button>
+        </div>
+
+        <div class="subbar">
+          <div class="row" style="flex:0 1 auto">
+            <h1 id="viewTitle">TODOS</h1>
+            <span id="viewCount" class="pill">0</span>
+          </div>
+          <div class="row" style="flex:0 1 auto">
+            <button id="btnBulkToggle" class="key key-sm">seleccionar</button>
+            <select id="sortSelect" class="select" style="width:auto;padding:4px 8px;font-size:12px">
+              <option value="created_desc">recientes</option>
+              <option value="created_asc">antiguos</option>
+              <option value="title_asc">título a-z</option>
+              <option value="title_desc">título z-a</option>
+              <option value="domain_asc">dominio a-z</option>
+            </select>
+            <div id="viewModes" class="segmented">
+              <button data-mode="cards">tarjetas</button>
+              <button data-mode="list">lista</button>
+              <button data-mode="headlines">titulares</button>
+              <button data-mode="moodboard">moodboard</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="bulkBar" class="bulk-bar">
+          <strong id="bulkCount">0</strong>
+          <select id="bulkCol" class="select" style="width:auto;padding:4px 8px;font-size:12px"></select>
+          <button id="btnBulkMove" class="key key-sm">mover</button>
+          <button id="btnBulkTag" class="key key-sm">+ etiqueta</button>
+          <button id="btnBulkTrash" class="key key-sm key-danger">papelera</button>
+          <button id="btnBulkCancel" class="key key-sm" style="margin-left:auto">cerrar</button>
+        </div>
+
+        <section class="content-scroll">
+          <div id="bmGrid" class="bm-grid mode-cards"></div>
+        </section>
+      </main>
+
+      <!-- Right Inspector -->
+      <aside id="inspector" class="inspector"></aside>
+    </div>
+  </div>
+
+  <div id="modalBackdrop" class="modal-backdrop">
+    <div id="modalBox" class="modal"></div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+**/bin/
+**/obj/
+dist/
+.git/
+.env
+tests/
+firefox-extension/
+skill/
+scripts/

@@ -1,0 +1,167 @@
+/* ==========================================================================
+   alpefe / polaper — Brand Tokens & Self-Hosted Typography
+   Source of truth: https://github.com/AlPeFe/brand
+   ========================================================================== */
+
+@font-face {
+  font-family: "ArkPixel";
+  src: url("./assets/fonts/ark-pixel-12px-latin.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "OpenMono";
+  src: url("./assets/fonts/OpenMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-stretch: 100%;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "OpenMono";
+  src: url("./assets/fonts/OpenMono-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-stretch: 100%;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "OpenMono";
+  src: url("./assets/fonts/OpenMono-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-stretch: 100%;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "OpenMono";
+  src: url("./assets/fonts/OpenMono-CondensedBold.woff2") format("woff2");
+  font-weight: 700;
+  font-stretch: 75%;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "OpenMono";
+  src: url("./assets/fonts/OpenMono-ExtraCondensedBold.woff2") format("woff2");
+  font-weight: 700;
+  font-stretch: 62.5%;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* Light mode — Putty Stone */
+  --bg: #d9dad3;
+  --band-bg: #d3d4cd;
+  --surface: #f4f4ef;
+  --note-bg: #f6f2e2;
+  --tile-bg: #f6f6f2;
+  --key-shadow: #b5b7ae;
+  --ink: #1e1f1c;
+  --ink-soft: #43453f;
+  --muted: #676962;
+  --accent: #cf7ca6;
+  --led: #2aa36b;
+  --danger: #f25f3a;
+
+  --grid-line: rgba(28, 29, 26, 0.075);
+  --well: rgba(248, 249, 245, 0.54);
+  --well-border: rgba(255, 255, 255, 0.68);
+  --well-outline: rgba(28, 29, 26, 0.13);
+  --bezel: rgba(28, 29, 26, 0.16);
+  --bezel-hi: rgba(255, 255, 255, 0.85);
+  --tile-border: rgba(28, 29, 26, 0.14);
+  --rule: rgba(28, 29, 26, 0.15);
+  --rule-strong: rgba(28, 29, 26, 0.28);
+  --hover: rgba(28, 29, 26, 0.045);
+
+  /* Domain / stack micro-pills */
+  --pill-amber-bg: #f4d35e;  --pill-amber-ink: #1c190c;
+  --pill-coral-bg: #f58a6c;  --pill-coral-ink: #1c0f0c;
+  --pill-lime-bg: #a3e67a;   --pill-lime-ink: #111f0a;
+  --pill-sky-bg: #8cc8ff;    --pill-sky-ink: #0b1929;
+  --pill-teal-bg: #7ee0c6;   --pill-teal-ink: #0a1f1a;
+  --pill-violet-bg: #c6b5ff; --pill-violet-ink: #171029;
+  --pill-ink-bg: #262823;    --pill-ink-ink: #f4f5f0;
+
+  /* Typography */
+  --font-display: "ArkPixel", "OpenMono", ui-monospace, monospace;
+  --font-mono: "OpenMono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+  /* Radii */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 9px;
+  --radius-lg: 13px;
+  --radius-frame: 16px;
+  --radius-dock: 22px;
+  --radius-full: 9999px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #141513;
+    --band-bg: #10110f;
+    --surface: #232521;
+    --note-bg: #26251d;
+    --tile-bg: #252723;
+    --key-shadow: #080907;
+    --ink: #f4f5f0;
+    --ink-soft: #d2d4cc;
+    --muted: #a6a99f;
+    --accent: #f2b8d8;
+    --led: #49d18e;
+    --danger: #f25f3a;
+
+    --grid-line: rgba(242, 243, 237, 0.07);
+    --well: rgba(38, 40, 36, 0.92);
+    --well-border: rgba(242, 243, 237, 0.14);
+    --well-outline: rgba(242, 243, 237, 0.22);
+    --bezel: rgba(242, 243, 237, 0.24);
+    --bezel-hi: rgba(255, 255, 255, 0.11);
+    --tile-border: rgba(242, 243, 237, 0.2);
+    --rule: rgba(242, 243, 237, 0.18);
+    --rule-strong: rgba(242, 243, 237, 0.34);
+    --hover: rgba(242, 243, 237, 0.08);
+
+    --pill-ink-bg: #e8e9e3;
+    --pill-ink-ink: #141513;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #141513;
+  --band-bg: #10110f;
+  --surface: #232521;
+  --note-bg: #26251d;
+  --tile-bg: #252723;
+  --key-shadow: #080907;
+  --ink: #f4f5f0;
+  --ink-soft: #d2d4cc;
+  --muted: #a6a99f;
+  --accent: #f2b8d8;
+  --led: #49d18e;
+  --danger: #f25f3a;
+
+  --grid-line: rgba(242, 243, 237, 0.07);
+  --well: rgba(38, 40, 36, 0.92);
+  --well-border: rgba(242, 243, 237, 0.14);
+  --well-outline: rgba(242, 243, 237, 0.22);
+  --bezel: rgba(242, 243, 237, 0.24);
+  --bezel-hi: rgba(255, 255, 255, 0.11);
+  --tile-border: rgba(242, 243, 237, 0.2);
+  --rule: rgba(242, 243, 237, 0.18);
+  --rule-strong: rgba(242, 243, 237, 0.34);
+  --hover: rgba(242, 243, 237, 0.08);
+
+  --pill-ink-bg: #e8e9e3;
+  --pill-ink-ink: #141513;
+}

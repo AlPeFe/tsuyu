@@ -1,0 +1,16 @@
+# .NET build outputs
+bin/
+obj/
+*.user
+*.suo
+
+# Packaged artifacts & local secrets
+dist/
+.env
+.env.local
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

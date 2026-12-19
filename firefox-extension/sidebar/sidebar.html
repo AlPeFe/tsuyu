@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="color-scheme" content="light dark" />
+  <title>tsuyu sidebar</title>
+  <link rel="stylesheet" href="../lib/brand.css" />
+  <link rel="stylesheet" href="./sidebar.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="row">
+      <img src="../icons/matrix-3x3.svg" width="18" height="18" alt="" />
+      <span class="title">tsuyu</span>
+      <button id="btnSync" class="key" style="padding:3px 7px">sync</button>
+      <button id="btnOpts" class="key" style="padding:3px 7px">cfg</button>
+    </div>
+    <input id="q" class="input" type="search" placeholder="buscar (#tag, texto…)" />
+    <select id="col" class="select"></select>
+  </header>
+  <div id="meta" class="meta"></div>
+  <main id="list" class="list"></main>
+  <script type="module" src="./sidebar.js"></script>
+</body>
+</html>
