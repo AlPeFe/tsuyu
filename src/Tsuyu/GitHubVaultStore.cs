@@ -19,7 +19,7 @@ public sealed class GitHubApiException(HttpStatusCode status, string message)
 
 public sealed record CommitResult(string CommitSha, string Message, IReadOnlyList<string> Files);
 
-public sealed class GitHubVaultStore : IDisposable
+public sealed class GitHubVaultStore : IVaultStore
 {
     public const string ConfigDir = ".tsuyu";
     private readonly HttpClient _http;
@@ -33,6 +33,7 @@ public sealed class GitHubVaultStore : IDisposable
     public string ApiBase { get; }
     public bool RequirePrivate { get; }
     public string FullName => $"{Owner}/{Repo}";
+    public string StorageKind => "github";
 
     public GitHubVaultStore(
         string owner,
@@ -414,6 +415,7 @@ public sealed class GitHubVaultStore : IDisposable
         {
             ["repo"] = FullName,
             ["private"] = meta["private"]?.GetValue<bool>() ?? false,
+            ["storageMode"] = StorageKind,
             ["branch"] = Branch,
             ["createdRepo"] = createdRepo,
             ["initialized"] = true,
@@ -443,6 +445,7 @@ public sealed class GitHubVaultStore : IDisposable
         {
             ["repo"] = FullName,
             ["private"] = meta["private"]?.GetValue<bool>() ?? false,
+            ["storageMode"] = StorageKind,
             ["branch"] = Branch,
             ["headSha"] = headSha,
             ["config"] = cfgTask.Result,
@@ -591,6 +594,7 @@ public sealed class GitHubVaultStore : IDisposable
         {
             ["repo"] = FullName,
             ["private"] = meta["private"]?.GetValue<bool>() ?? false,
+            ["storageMode"] = StorageKind,
             ["branch"] = Branch,
             ["headSha"] = refNode["object"]!["sha"]!.GetValue<string>(),
             ["counts"] = new JsonObject
