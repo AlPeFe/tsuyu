@@ -522,7 +522,6 @@ function renderInspector() {
         ${bm.source ? `<span class="pill">${esc(bm.source)}</span>` : ""}
       </div>
       <div style="display:flex;gap:6px">
-        ${bm.url ? `<button id="btnRecapture" class="key key-sm" title="Volver a capturar la imagen de portada">↺ portada</button>` : ""}
         ${bm.trashed
           ? `<button id="btnRestore" class="key key-sm" title="Restaurar">restaurar</button><button id="btnDelPerm" class="key key-sm key-danger" title="Borrar definitivamente">borrar</button>`
           : `<button id="btnTrash" class="key key-sm key-danger" title="Mover a papelera">borrar</button>`}
@@ -548,13 +547,6 @@ function renderInspector() {
   `;
 
   $("btnCloseInsp").onclick = closeInspector;
-
-  if ($("btnRecapture")) $("btnRecapture").onclick = () => withButtonBusy($("btnRecapture"), "capturando…", async () => {
-    await api(`/api/bookmarks/${encodeURIComponent(bm.id)}/thumbnail`, { method: "POST", body: {}, label: "capturando…" });
-    toast("miniatura actualizada");
-    await syncState();
-    openInspector(bm.id);
-  });
 
   if ($("btnInspAuto")) $("btnInspAuto").onclick = () => withButtonBusy($("btnInspAuto"), "clasificando…", async () => {
     const sugg = await api("/api/agent/organize", {
