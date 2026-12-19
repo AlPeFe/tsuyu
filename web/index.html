@@ -11,8 +11,8 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/matrix-3x3.svg" />
   <link rel="apple-touch-icon" href="./icons/matrix-3x3.svg" />
-  <link rel="stylesheet" href="./tokens.css?v=6" />
-  <link rel="stylesheet" href="./styles.css?v=6" />
+  <link rel="stylesheet" href="./tokens.css?v=7" />
+  <link rel="stylesheet" href="./styles.css?v=7" />
 </head>
 <body>
   <div class="shell">
@@ -27,11 +27,11 @@
       </div>
 
       <div class="status-meta">
-        <span id="busyBadge" class="busy-badge" hidden><span class="spinner"></span><span id="busyText">trabajando…</span></span>
+        <span id="busyBadge" class="busy-badge" hidden><span class="spinner"></span><span id="busyText">cargando…</span></span>
         <span id="led" class="led"></span>
         <span id="repoHeader">conectando…</span>
         <span id="clockMadrid">--:--</span>
-        <button id="btnTheme" class="key key-sm" title="Cambiar putty / dark (guardado en GitHub)">putty</button>
+        <button id="btnTheme" class="key key-sm" title="Cambiar tema claro / oscuro">putty</button>
         <button id="btnApiKey" class="key key-sm" title="Clave API del servidor">clave</button>
       </div>
     </header>
@@ -48,11 +48,10 @@
           </div>
           <div id="collectionsNav"></div>
 
-          <div class="sec-hdr"><span>filtros</span></div>
-          <div id="filtersNav"></div>
-
-          <div class="sec-hdr"><span>etiquetas</span></div>
-          <div id="tagsNav" class="tag-cloud"></div>
+          <div id="filtersSection">
+            <div class="sec-hdr"><span>filtros</span></div>
+            <div id="filtersNav"></div>
+          </div>
         </div>
 
         <div class="sidebar-foot">
@@ -70,7 +69,7 @@
       <main class="main">
         <div class="toolbar">
           <input id="searchInput" class="search-input" type="search"
-                 placeholder="buscar… #tag  source:tiktok  type:note  domain:github.com  (/)" />
+                 placeholder="buscar… (/)" />
           <div class="add-split" id="addSplit">
             <button id="btnAdd" class="key key-accent add-split-main" title="Añadir enlace o nota (n)">+ Añadir</button>
             <button id="btnAddMenu" class="key key-accent add-split-caret" title="Más formas de añadir">▾</button>
@@ -81,7 +80,7 @@
                 <button id="btnQuickSave" class="key key-accent key-sm" style="flex:0">guardar</button>
               </div>
               <div class="popover-foot">
-                <span id="quickStatus">clasificación automática ONNX</span>
+                <select id="quickCol" class="ghost-select" title="Colección"></select>
                 <button id="btnAddMore" class="link-btn" type="button">más opciones…</button>
               </div>
             </div>
@@ -127,7 +126,6 @@
           <strong id="bulkCount">0</strong>
           <select id="bulkCol" class="select" style="width:auto;padding:4px 8px;font-size:12px"></select>
           <button id="btnBulkMove" class="key key-sm">mover</button>
-          <button id="btnBulkTag" class="key key-sm">+ etiqueta</button>
           <button id="btnBulkTrash" class="key key-sm key-danger">papelera</button>
           <button id="btnBulkCancel" class="key key-sm" style="margin-left:auto">cerrar</button>
         </div>
@@ -148,7 +146,7 @@
 
   <div id="toast" class="toast"></div>
 
-  <script type="module" src="./js/app.js?v=6"></script>
+  <script type="module" src="./js/app.js?v=7"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {

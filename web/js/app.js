@@ -16,13 +16,11 @@ function renderBusyUi(lastOk = true) {
   const totalActive = busyCount > 0 || bgPending > 0;
   $("topProgress").classList.toggle("active", totalActive);
   if (busyCount > 0) {
-    $("busyText").textContent = busyLabels[busyLabels.length - 1] || "trabajando…";
+    $("busyText").textContent = busyLabels[busyLabels.length - 1] || "cargando…";
     $("busyBadge").hidden = false;
     setLed("busy");
   } else if (bgPending > 0) {
-    const suffix = bgLabel ? `: ${bgLabel}` : "";
-    $("busyText").textContent = `2º plano (${bgPending})${suffix}`;
-    $("busyBadge").hidden = false;
+    $("busyBadge").hidden = true;
     setLed("busy");
   } else {
     $("busyBadge").hidden = true;
@@ -66,7 +64,7 @@ function connectEvents() {
             renderInspector();
           }
         } else if (msg.type === "error") {
-          toast(`sync en 2º plano: ${msg.message || "error"}`, 4500);
+          toast(`error al guardar: ${msg.message || "inténtalo de nuevo"}`, 4500);
         }
       } catch {}
     };
@@ -97,13 +95,11 @@ const state = {
   filters: [],
   items: [],
   activeView: "all",
-  activeTag: null,
   query: "",
   selected: null,
   selectedSnapshot: null,
   bulkMode: false,
   bulkIds: new Set(),
-  encoderConfigured: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -200,6 +196,9 @@ function applyStateData(data) {
   state.collections = data.collections || [];
   state.filters = data.filters || [];
   state.items = data.items || [];
+  if (state.activeView.startsWith("col:") && !state.collections.some((c) => c.id === state.activeView.slice(4))) {
+    state.activeView = "all";
+  }
   $("repoHeader").textContent = `${state.repo} @ ${state.headSha.slice(0, 7)}`;
   $("repoFoot").textContent = `${state.repo} (${state.branch})`;
   applyThemeAndUi();
@@ -263,10 +262,6 @@ async function syncState(forceRemote = false) {
     const data = await api(forceRemote ? "/api/sync" : "/api/state", { method: forceRemote ? "POST" : "GET" });
     applyStateData(data);
     try { localStorage.setItem(STATE_CACHE_KEY, JSON.stringify(data)); } catch {}
-    fetch("/api/health", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((h) => { if (h) state.encoderConfigured = Boolean(h.encoderConfigured); })
-      .catch(() => {});
     if (!eventSource) connectEvents();
     renderBusyUi(true);
   } catch (err) {
@@ -277,16 +272,14 @@ async function syncState(forceRemote = false) {
 
 function filterItems() {
   const tokens = (state.query || "").trim().match(/"[^"]+"|\S+/g) || [];
-  const terms = [], tags = [], types = [], sources = [], fileKinds = [], domains = [], flags = new Set();
+  const terms = [], types = [], sources = [], fileKinds = [], domains = [], flags = new Set();
   for (const tok of tokens) {
     const raw = tok.replace(/^"|"$/g, "");
     const low = raw.toLowerCase();
-    if (raw.startsWith("#") && raw.length > 1) tags.push(low.slice(1));
-    else if (low.includes(":")) {
+    if (low.includes(":")) {
       const [k, ...r] = low.split(":");
       const v = r.join(":");
-      if (k === "tag") tags.push(v);
-      else if (k === "type") types.push(v);
+      if (k === "type") types.push(v);
       else if (k === "source" || k === "src") sources.push(v);
       else if (k === "file" || k === "filekind") fileKinds.push(v);
       else if (k === "domain" || k === "site") domains.push(v);
@@ -294,31 +287,24 @@ function filterItems() {
       else terms.push(low);
     } else terms.push(low);
   }
-  if (state.activeTag) tags.push(state.activeTag.toLowerCase());
 
   const out = state.items.filter((i) => {
     if (state.activeView === "trash") { if (!i.trashed) return false; }
     else if (i.trashed) return false;
 
-    if (state.activeView === "unsorted" && i.collectionId !== "unsorted") return false;
     if (state.activeView === "favorites" && !i.favorite) return false;
-    if (state.activeView === "highlights" && (i.highlightCount || 0) <= 0) return false;
     if (state.activeView.startsWith("col:") && i.collectionId !== state.activeView.slice(4)) return false;
 
-    const itags = (i.tags || []).map((t) => t.toLowerCase());
-    if (tags.length && !tags.every((t) => itags.includes(t))) return false;
     if (types.length && !types.includes((i.type || "link").toLowerCase())) return false;
     if (sources.length && !sources.includes((i.source || "web").toLowerCase())) return false;
     if (fileKinds.length && !fileKinds.includes((i.fileKind || "").toLowerCase())) return false;
     if (domains.length && !domains.some((d) => (i.domain || "").toLowerCase().includes(d))) return false;
     if (flags.has("is:favorite") && !i.favorite) return false;
-    if (flags.has("is:untagged") && itags.length > 0) return false;
-    if (flags.has("has:highlights") && (i.highlightCount || 0) <= 0) return false;
     if (flags.has("has:note") && !i.hasNote) return false;
     if (flags.has("has:snapshot") && !i.hasSnapshot) return false;
 
     if (terms.length) {
-      const hay = `${i.title} ${i.url} ${i.domain} ${i.excerpt} ${itags.join(" ")}`.toLowerCase();
+      const hay = `${i.title} ${i.url} ${i.domain} ${i.excerpt}`.toLowerCase();
       if (!terms.every((t) => hay.includes(t))) return false;
     }
     return true;
@@ -346,16 +332,14 @@ function renderSidebar() {
   const trashed = state.items.filter((i) => i.trashed);
 
   const sys = [
-    { id: "all", code: "ALL", label: "Todos", count: active.length },
-    { id: "unsorted", code: "INB", label: "Sin ordenar", count: active.filter((i) => i.collectionId === "unsorted").length },
+    { id: "all", code: "ALL", label: "Todos", count: active.length, dropCol: "unsorted" },
     { id: "favorites", code: "FAV", label: "Favoritos", count: active.filter((i) => i.favorite).length },
-    { id: "highlights", code: "HL", label: "Destacados", count: active.filter((i) => (i.highlightCount || 0) > 0).length },
     { id: "trash", code: "DEL", label: "Papelera", count: trashed.length },
   ];
 
   $("systemNav").innerHTML = sys
     .map(
-      (s) => `<button class="nav-btn ${state.activeView === s.id && !state.activeTag ? "active" : ""}" data-view="${s.id}">
+      (s) => `<button class="nav-btn ${state.activeView === s.id ? "active" : ""}" data-view="${s.id}" ${s.dropCol ? `data-drop-col="${s.dropCol}"` : ""}>
         <span class="pill">${s.code}</span>
         <span class="nav-label">${esc(s.label)}</span>
         <span class="nav-count">${s.count}</span>
@@ -379,20 +363,29 @@ function renderSidebar() {
   const seen = new Set(ordered.map((x) => x.id));
   for (const c of state.collections) if (!seen.has(c.id)) ordered.push({ ...c, nested: false });
 
-  $("collectionsNav").innerHTML = ordered
-    .map((c) => {
-      const cnt = active.filter((i) => i.collectionId === c.id).length;
-      const vid = `col:${c.id}`;
-      const pillClass = c.pill ? `pill-${esc(c.pill)}` : "pill-teal";
-      return `<button class="nav-btn ${c.nested ? "nested" : ""} ${state.activeView === vid ? "active" : ""}" data-view="${vid}">
-        <span class="pill ${pillClass}">${esc(c.icon || "ARC")}</span>
-        <span class="nav-label">${esc(c.title)}</span>
-        <span class="nav-count">${cnt}</span>
-      </button>`;
-    })
-    .join("");
+  $("collectionsNav").innerHTML = ordered.length
+    ? ordered
+        .map((c) => {
+          const cnt = active.filter((i) => i.collectionId === c.id).length;
+          const vid = `col:${c.id}`;
+          const pillClass = c.pill ? `pill-${esc(c.pill)}` : "pill-teal";
+          return `<div class="col-row">
+            <button class="nav-btn ${c.nested ? "nested" : ""} ${state.activeView === vid ? "active" : ""}" data-view="${vid}" data-drop-col="${esc(c.id)}">
+              <span class="pill ${pillClass}">${esc(c.icon || "ARC")}</span>
+              <span class="nav-label">${esc(c.title)}</span>
+              <span class="nav-count">${cnt}</span>
+            </button>
+            <button type="button" class="col-del" data-del-col="${esc(c.id)}" data-del-title="${esc(c.title)}" title="Eliminar colección">×</button>
+          </div>`;
+        })
+        .join("")
+    : `<div style="font-size:11.5px;color:var(--muted);padding:4px 8px">sin colecciones</div>`;
 
-  $("filtersNav").innerHTML = state.filters
+  const visibleFilters = (state.filters || []).filter(
+    (f) => !/\b(is:untagged|has:highlights|tag:)\b/i.test(f.query || "")
+  );
+  if ($("filtersSection")) $("filtersSection").hidden = visibleFilters.length === 0;
+  $("filtersNav").innerHTML = visibleFilters
     .map(
       (f) => `<button class="nav-btn" data-fq="${esc(f.query)}">
         <span class="pill">${esc(f.tag || "FLT")}</span>
@@ -401,21 +394,19 @@ function renderSidebar() {
     )
     .join("");
 
-  const tagCounts = new Map();
-  for (const i of active) for (const t of i.tags || []) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
-  const sortedTags = Array.from(tagCounts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  $("tagsNav").innerHTML = sortedTags.length
-    ? sortedTags.map(([t, n]) => `<button class="tag-chip ${state.activeTag === t ? "active" : ""}" data-tag="${esc(t)}">#${esc(t)} (${n})</button>`).join("")
-    : `<span style="font-size:11.5px;color:var(--muted)">sin etiquetas</span>`;
-
-  $("bulkCol").innerHTML =
-    `<option value="unsorted">Sin ordenar</option>` +
+  const colOptionsHtml =
+    `<option value="unsorted">Sin colección</option>` +
     state.collections.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("");
+  $("bulkCol").innerHTML = colOptionsHtml;
+  if ($("quickCol")) {
+    $("quickCol").innerHTML =
+      `<option value="unsorted">Colección: Automática</option>` +
+      state.collections.map((c) => `<option value="${esc(c.id)}">Colección: ${esc(c.title)}</option>`).join("");
+  }
 }
 
 function viewHeading() {
-  if (state.activeTag) return `#${state.activeTag.toUpperCase()}`;
-  const map = { all: "TODOS", unsorted: "SIN ORDENAR", favorites: "FAVORITOS", highlights: "DESTACADOS", trash: "PAPELERA" };
+  const map = { all: "TODOS", favorites: "FAVORITOS", trash: "PAPELERA" };
   if (map[state.activeView]) return map[state.activeView];
   if (state.activeView.startsWith("col:")) {
     const col = state.collections.find((c) => c.id === state.activeView.slice(4));
@@ -448,7 +439,10 @@ function renderGrid() {
   const colMap = new Map(state.collections.map((c) => [c.id, c]));
 
   if (!list.length) {
-    $("bmGrid").innerHTML = `<div class="empty" style="grid-column:1/-1">Sin elementos en esta vista. Pulsa <strong>+ Añadir</strong> (o la tecla <strong>n</strong>) para guardar una URL o nota.</div>`;
+    const emptyMsg = state.activeView.startsWith("col:")
+      ? "Sin elementos en esta colección. Puedes mover elementos aquí desde el detalle o arrastrándolos a la colección."
+      : "Sin elementos en esta vista. Pulsa <strong>+ Añadir</strong> (o la tecla <strong>n</strong>) para guardar una URL o nota.";
+    $("bmGrid").innerHTML = `<div class="empty" style="grid-column:1/-1">${emptyMsg}</div>`;
     return;
   }
 
@@ -456,7 +450,7 @@ function renderGrid() {
     .map((item) => {
       const col = colMap.get(item.collectionId);
       const sel = state.bulkMode ? state.bulkIds.has(item.id) : state.selected?.id === item.id;
-      return `<article class="bm-card ${sel ? "selected" : ""}" data-id="${esc(item.id)}">
+      return `<article class="bm-card ${sel ? "selected" : ""}" data-id="${esc(item.id)}" draggable="true">
         ${renderThumbHtml(item)}
         <div class="bm-body">
           <div class="bm-title-row">
@@ -464,13 +458,10 @@ function renderGrid() {
             ${item.favicon ? `<img class="bm-favicon" src="${esc(item.favicon)}" alt="" onerror="this.remove()" />` : ""}
             <div class="bm-title">${item.favorite ? "★ " : ""}${esc(item.title)}</div>
           </div>
-          ${item.firstHighlight ? `<div class="bm-hl-snippet">${esc(item.firstHighlight)}</div>` : ""}
           ${item.excerpt ? `<div class="bm-excerpt">${esc(item.excerpt)}</div>` : ""}
-          ${(item.tags || []).length ? `<div class="bm-tags">${item.tags.slice(0, 5).map((t) => `<span class="tag-badge">#${esc(t)}</span>`).join("")}</div>` : ""}
           <div class="bm-meta">
-            ${col ? `<span class="pill pill-${esc(col.pill || "teal")}">${esc(col.icon || col.id)}</span>` : `<span class="pill">INB</span>`}
-            <span>${esc(item.domain)}</span>
-            ${item.highlightCount ? `<span>hl:${item.highlightCount}</span>` : ""}
+            ${col ? `<span class="pill pill-${esc(col.pill || "teal")}">${esc(col.icon || col.id)}</span>` : ""}
+            ${item.domain ? `<span>${esc(item.domain)}</span>` : ""}
             ${item.hasSnapshot ? `<span>md</span>` : ""}
             <span>${esc((item.created || "").slice(0, 10))}</span>
             ${item.url ? `<a href="${esc(item.url)}" target="_blank" rel="noopener" style="margin-left:auto" onclick="event.stopPropagation()">abrir ↗</a>` : ""}
@@ -513,7 +504,7 @@ function closeInspector() {
 function renderInspector() {
   const bm = state.selected;
   if (!bm) return;
-  const colOpts = `<option value="unsorted" ${bm.collectionId === "unsorted" ? "selected" : ""}>Sin ordenar</option>` +
+  const colOpts = `<option value="unsorted" ${!state.collections.some((c) => c.id === bm.collectionId) ? "selected" : ""}>Sin colección</option>` +
     state.collections.map((c) => `<option value="${esc(c.id)}" ${bm.collectionId === c.id ? "selected" : ""}>${esc(c.title)}</option>`).join("");
   const types = ["link", "article", "video", "image", "document", "audio", "note", "file"];
   const thumbSrc = thumbUrlFor(bm);
@@ -532,7 +523,6 @@ function renderInspector() {
       </div>
       <div style="display:flex;gap:6px">
         ${bm.url ? `<button id="btnRecapture" class="key key-sm" title="Capturar mini vista previa">captura</button>` : ""}
-        ${state.repo ? `<a class="key key-sm" href="https://github.com/${esc(state.repo)}/blob/${esc(state.branch)}/bookmarks/items/${esc(bm.id)}.json" target="_blank" rel="noopener">github ↗</a>` : ""}
         <button id="btnCloseInsp" class="key key-sm">x</button>
       </div>
     </div>
@@ -543,22 +533,13 @@ function renderInspector() {
       <div class="field"><label>colección</label><select id="iCol" class="select">${colOpts}</select></div>
       <div class="field"><label>tipo</label><select id="iType" class="select">${types.map((t) => `<option value="${t}" ${bm.type === t ? "selected" : ""}>${t}</option>`).join("")}</select></div>
     </div>
-    <div class="field"><label>etiquetas</label><input id="iTags" class="input" value="${esc((bm.tags || []).join(", "))}" /></div>
     ${extractedHtml}
     <div class="field"><label>extracto</label><textarea id="iExcerpt" class="textarea" style="min-height:54px">${esc(bm.excerpt || "")}</textarea></div>
     <div class="field"><label>nota markdown</label><textarea id="iNote" class="textarea">${esc(bm.note || "")}</textarea></div>
     <label style="display:flex;align-items:center;gap:6px"><input id="iFav" type="checkbox" ${bm.favorite ? "checked" : ""} /> favorito</label>
     <div class="row">
-      <button id="btnInspAuto" class="key key-sm">clasificar (onnx)</button>
+      ${state.collections.length ? `<button id="btnInspAuto" class="key key-sm">auto-clasificar</button>` : ""}
       <button id="btnInspSave" class="key key-sm key-accent">guardar</button>
-    </div>
-    <div class="field">
-      <label>destacados (${(bm.highlights || []).length})</label>
-      ${(bm.highlights || []).map((h) => `<div class="hl-card"><div>"${esc(h.text)}"</div><button class="key key-sm" style="align-self:flex-end" data-del-hl="${esc(h.id)}">quitar</button></div>`).join("") || `<span style="font-size:11.5px;color:var(--muted)">sin destacados</span>`}
-      <div class="row" style="margin-top:4px">
-        <input id="iNewHl" class="input" placeholder="añadir texto destacado…" />
-        <button id="btnAddHl" class="key key-sm" style="flex:0">+</button>
-      </div>
     </div>
     ${state.selectedSnapshot ? `<div class="field"><label>copia markdown</label><div class="snapshot-box">${esc(state.selectedSnapshot)}</div></div>` : ""}
     <div class="row">
@@ -571,28 +552,29 @@ function renderInspector() {
   $("btnCloseInsp").onclick = closeInspector;
 
   if ($("btnRecapture")) $("btnRecapture").onclick = () => withButtonBusy($("btnRecapture"), "capturando…", async () => {
-    await api(`/api/bookmarks/${encodeURIComponent(bm.id)}/thumbnail`, { method: "POST", body: {}, label: "capturando miniatura…" });
-    toast("mini captura actualizada en GitHub");
+    await api(`/api/bookmarks/${encodeURIComponent(bm.id)}/thumbnail`, { method: "POST", body: {}, label: "capturando…" });
+    toast("miniatura actualizada");
     await syncState();
     openInspector(bm.id);
   });
 
-  $("btnInspAuto").onclick = () => withButtonBusy($("btnInspAuto"), "clasificando…", async () => {
+  if ($("btnInspAuto")) $("btnInspAuto").onclick = () => withButtonBusy($("btnInspAuto"), "clasificando…", async () => {
     const sugg = await api("/api/agent/organize", {
       method: "POST",
-      label: "clasificando con ONNX…",
+      label: "clasificando…",
       body: {
         url: $("iUrl").value,
         title: $("iTitle").value,
         excerpt: $("iExcerpt").value,
         note: $("iNote").value,
-        tags: $("iTags").value.split(",").map((s) => s.trim()).filter(Boolean),
       },
     });
-    $("iCol").value = sugg.collectionId;
-    $("iTags").value = (sugg.tags || []).join(", ");
-    $("iType").value = sugg.type;
-    toast(`clasificado (${sugg.engine}): ${sugg.collectionId}`);
+    if (sugg.collectionId && state.collections.some((c) => c.id === sugg.collectionId)) {
+      $("iCol").value = sugg.collectionId;
+    }
+    if (sugg.type) $("iType").value = sugg.type;
+    const col = state.collections.find((c) => c.id === sugg.collectionId);
+    toast(col ? `sugerido: ${col.title}` : "sin colección sugerida");
   });
 
   $("btnInspSave").onclick = () => withButtonBusy($("btnInspSave"), "guardando…", async () => {
@@ -601,42 +583,20 @@ function renderInspector() {
       url: $("iUrl").value,
       collectionId: $("iCol").value,
       type: $("iType").value,
-      tags: $("iTags").value.split(",").map((s) => s.trim()).filter(Boolean),
       excerpt: $("iExcerpt").value,
       note: $("iNote").value,
       favorite: $("iFav").checked,
-      highlights: bm.highlights || [],
       async: true,
     };
     const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: payload, label: "guardando…" });
     state.selected = res.bookmark;
     upsertBookmarkInUi(res.bookmark, res.commit?.commitSha);
-    toast("guardado (sincronizando en 2º plano)");
+    toast("guardado");
     renderInspector();
   });
-
-  $("btnAddHl").onclick = () => withButtonBusy($("btnAddHl"), "…", async () => {
-    const text = $("iNewHl").value.trim();
-    if (!text) return;
-    bm.highlights = [...(bm.highlights || []), { id: `hl_${Date.now()}`, text, note: "", color: "#f4d35e", created: new Date().toISOString() }];
-    const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { highlights: bm.highlights, async: true }, label: "guardando destacado…" });
-    state.selected = res.bookmark;
-    upsertBookmarkInUi(res.bookmark, res.commit?.commitSha);
-    renderInspector();
-  });
-
-  for (const b of $("inspector").querySelectorAll("[data-del-hl]")) {
-    b.onclick = () => withButtonBusy(b, "…", async () => {
-      bm.highlights = (bm.highlights || []).filter((h) => h.id !== b.dataset.delHl);
-      const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { highlights: bm.highlights, async: true }, label: "actualizando…" });
-      state.selected = res.bookmark;
-      upsertBookmarkInUi(res.bookmark, res.commit?.commitSha);
-      renderInspector();
-    });
-  }
 
   if ($("btnTrash")) $("btnTrash").onclick = () => withButtonBusy($("btnTrash"), "moviendo…", async () => {
-    await api(`/api/bookmarks/${encodeURIComponent(bm.id)}?async=true`, { method: "DELETE", label: "moviendo a papelera…" });
+    await api(`/api/bookmarks/${encodeURIComponent(bm.id)}?async=true`, { method: "DELETE", label: "eliminando…" });
     closeInspector();
     await syncState();
     toast("movido a papelera");
@@ -757,6 +717,7 @@ function openQuickPopover() {
   const wasHidden = $("addPopover").hidden;
   closePopovers();
   if (wasHidden) {
+    if ($("quickCol")) $("quickCol").value = "unsorted";
     $("addPopover").hidden = false;
     $("quickInput").focus();
     $("quickInput").select();
@@ -787,22 +748,23 @@ async function quickSaveFromBar() {
     : raw;
   const isPureNote = !url;
 
+  const chosenCol = $("quickCol")?.value || "unsorted";
+
   isQuickSaving = true;
   btn.disabled = true;
   btn.innerHTML = `<span class="spinner"></span> guardando…`;
   input.disabled = true;
-  if ($("quickStatus")) $("quickStatus").innerHTML = `<span class="spinner"></span> ${isPureNote ? "clasificando nota (ONNX)…" : "leyendo enlace y clasificando (ONNX)…"}`;
   try {
     const res = await api("/api/bookmarks", {
       method: "POST",
-      label: "añadiendo…",
+      label: "guardando…",
       body: {
         url,
         title: isPureNote ? (leftover.length > 72 ? leftover.slice(0, 72) + "…" : leftover) : (leftover || undefined),
         note: leftover,
         type: isPureNote ? "note" : undefined,
-        collectionId: state.activeView.startsWith("col:") ? state.activeView.slice(4) : "unsorted",
-        autoOrganize: true,
+        collectionId: chosenCol,
+        autoOrganize: chosenCol === "unsorted",
         fetchMetadata: !isPureNote,
         saveSnapshot: !isPureNote,
         async: true,
@@ -810,10 +772,11 @@ async function quickSaveFromBar() {
       },
     });
     input.value = "";
+    if ($("quickCol")) $("quickCol").value = "unsorted";
     closePopovers();
     const bm = res.bookmark || {};
     upsertBookmarkInUi(bm, res.commit?.commitSha);
-    toast(res.queued ? "añadido · clasificando y sincronizando en 2º plano" : `guardado en ${bm.collectionId || "unsorted"}`);
+    toast(res.updated ? "actualizado" : "añadido");
   } catch (err) {
     toast(`error: ${err.message}`);
   } finally {
@@ -821,16 +784,14 @@ async function quickSaveFromBar() {
     btn.disabled = false;
     btn.textContent = "guardar";
     input.disabled = false;
-    if ($("quickStatus")) $("quickStatus").textContent = "clasificación automática ONNX";
   }
 }
 
 function openAddModal(prefill = null) {
   const data = prefill && typeof prefill === "object" && !("target" in prefill) ? prefill : {};
   const isShare = Boolean(data.fromShare);
-  const defaultCol = state.activeView.startsWith("col:") ? state.activeView.slice(4) : "unsorted";
-  const colOpts = `<option value="unsorted" ${defaultCol === "unsorted" ? "selected" : ""}>Automático (ONNX)</option>` +
-    state.collections.map((c) => `<option value="${esc(c.id)}" ${defaultCol === c.id ? "selected" : ""}>${esc(c.title)}</option>`).join("");
+  const colOpts = `<option value="unsorted" selected>Automático</option>` +
+    state.collections.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("");
   const hasAdvanced = Boolean(data.title || data.excerpt);
   openModal(`
     <div class="modal-hdr"><h2>${isShare ? "guardar compartido" : "nuevo marcador o nota"}</h2><button id="mX" class="key key-sm">x</button></div>
@@ -839,16 +800,13 @@ function openAddModal(prefill = null) {
       <div class="row"><input id="aUrl" class="input" value="${esc(data.url || "")}" placeholder="https://…" autofocus /><button id="aFetch" class="key key-sm" style="flex:0">leer</button></div>
     </div>
     <div class="field"><label>nota / comentario rápido</label><textarea id="aNote" class="textarea" style="min-height:64px" placeholder="escribe una nota o contexto opcional…">${esc(data.note || "")}</textarea></div>
+    <div class="field"><label>colección</label><select id="aCol" class="select">${colOpts}</select></div>
     <details class="details-box" ${hasAdvanced ? "open" : ""}>
-      <summary>más opciones (título, colección, etiquetas, copia markdown)</summary>
+      <summary>más opciones (título, extracto, copia markdown)</summary>
       <div class="field"><label>título</label><input id="aTitle" class="input" value="${esc(data.title || "")}" placeholder="se detecta automáticamente si lo dejas vacío" /></div>
-      <div class="row" style="margin-top:8px">
-        <div class="field"><label>colección</label><select id="aCol" class="select">${colOpts}</select></div>
-        <div class="field"><label>etiquetas</label><input id="aTags" class="input" placeholder="se añaden automáticamente con ONNX" /></div>
-      </div>
       <div class="field" style="margin-top:8px"><label>extracto</label><textarea id="aExcerpt" class="textarea" style="min-height:48px">${esc(data.excerpt || "")}</textarea></div>
       <div class="row" style="margin-top:8px">
-        <label><input id="aAuto" type="checkbox" checked /> clasificar y etiquetar (ONNX)</label>
+        <label><input id="aAuto" type="checkbox" checked /> clasificar automáticamente</label>
         <label><input id="aSnap" type="checkbox" ${data.url ? "checked" : ""} /> copia markdown</label>
       </div>
     </details>
@@ -860,12 +818,9 @@ function openAddModal(prefill = null) {
   $("aFetch").onclick = () => withButtonBusy($("aFetch"), "leyendo…", async () => {
     const url = $("aUrl").value.trim();
     if (!url) { toast("introduce una url para leer metadatos"); return; }
-    const meta = await api("/api/fetch-metadata", { method: "POST", body: { url, snapshot: false }, label: "leyendo metadatos…" });
+    const meta = await api("/api/fetch-metadata", { method: "POST", body: { url, snapshot: false }, label: "leyendo…" });
     if (!$("aTitle").value) $("aTitle").value = meta.title || "";
     if (!$("aExcerpt").value) $("aExcerpt").value = meta.excerpt || "";
-    if (!$("aTags").value && Array.isArray(meta.suggestedTags) && meta.suggestedTags.length) {
-      $("aTags").value = meta.suggestedTags.join(", ");
-    }
     toast("metadatos leídos");
   });
   $("aSave").onclick = () => withButtonBusy($("aSave"), "guardando…", async () => {
@@ -878,18 +833,18 @@ function openAddModal(prefill = null) {
       return;
     }
     const isPureNote = !url;
+    const chosenCol = $("aCol").value;
     const res = await api("/api/bookmarks", {
       method: "POST",
-      label: "añadiendo…",
+      label: "guardando…",
       body: {
         url,
         title: title || undefined,
         excerpt: excerpt || undefined,
         note,
-        collectionId: $("aCol").value,
-        tags: $("aTags").value.split(",").map((s) => s.trim()).filter(Boolean),
+        collectionId: chosenCol,
         type: isPureNote ? "note" : undefined,
-        autoOrganize: $("aAuto").checked,
+        autoOrganize: chosenCol === "unsorted" && $("aAuto").checked,
         saveSnapshot: isPureNote ? false : $("aSnap").checked,
         fetchMetadata: !isPureNote,
         async: true,
@@ -897,7 +852,7 @@ function openAddModal(prefill = null) {
       },
     });
     upsertBookmarkInUi(res.bookmark, res.commit?.commitSha);
-    toast(res.queued ? "añadido · clasificando y sincronizando en 2º plano" : `guardado en ${res.bookmark?.collectionId || "unsorted"}`);
+    toast(res.updated ? "actualizado" : "añadido");
     closeModal();
   });
 }
@@ -911,7 +866,7 @@ function openNewColModal() {
       <div class="field"><label>nombre</label><input id="cTitle" class="input" placeholder="Recetas" /></div>
     </div>
     <div class="field"><label>pill de color</label><select id="cPill" class="select">${pills.map((p) => `<option value="${p}">${p}</option>`).join("")}</select></div>
-    <div class="field"><label>descripción (ayuda al clasificador ONNX)</label><input id="cDesc" class="input" placeholder="Cocina, platos, ingredientes, cenas…" /></div>
+    <div class="field"><label>descripción (opcional)</label><input id="cDesc" class="input" placeholder="Cocina, platos, ingredientes, cenas…" /></div>
     <div class="row" style="justify-content:flex-end"><button id="cSave" class="key key-accent" style="flex:0">crear</button></div>
   `);
   $("mX").onclick = closeModal;
@@ -921,7 +876,7 @@ function openNewColModal() {
     const id = title.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-|-$/g, "");
     await api("/api/collections", {
       method: "POST",
-      label: "creando colección…",
+      label: "guardando…",
       body: { id, title, icon: $("cIcon").value.trim().toUpperCase() || "ARC", pill: $("cPill").value, description: $("cDesc").value.trim(), async: true },
     });
     toast(`colección "${title}" creada`);
@@ -932,9 +887,6 @@ function openNewColModal() {
 
 function openConfigModal() {
   const c = state.config;
-  const encoderPill = state.encoderConfigured
-    ? `<span class="pill pill-teal">ONNX activo (gliner2-rs)</span>`
-    : `<span class="pill">heurístico local</span>`;
   openModal(`
     <div class="modal-hdr"><h2>configuración</h2><button id="mX" class="key key-sm">x</button></div>
     <div class="row">
@@ -944,22 +896,13 @@ function openConfigModal() {
     <div class="row" style="justify-content:flex-end"><button id="cfgSave" class="key key-accent key-sm" style="flex:0">guardar ajustes</button></div>
 
     <div class="config-section">
-      <h3>clasificación automática</h3>
-      <div class="row" style="align-items:center;justify-content:space-between">
-        <div>${encoderPill}</div>
-        <button id="cfgTriage" class="key key-sm" style="flex:0">re-clasificar sin ordenar</button>
-      </div>
-      <div id="cfgTriageOut" style="font-size:12px;color:var(--muted)"></div>
-    </div>
-
-    <div class="config-section">
       <h3>importar</h3>
       <div class="field">
         <label>favoritos navegador (.html), instagram/tiktok/x (.json/.js/.txt), notas (.md) o raindrop (.csv)</label>
         <input id="impF" type="file" accept=".html,.htm,.json,.js,.csv,.txt,.md" class="input" />
       </div>
       <div class="row" style="align-items:center;justify-content:space-between">
-        <label style="font-size:12px"><input id="impAuto" type="checkbox" checked /> clasificar con ONNX al importar</label>
+        <label style="font-size:12px"><input id="impAuto" type="checkbox" checked /> clasificar automáticamente al importar</label>
         <button id="impGo" class="key key-accent key-sm" style="flex:0">importar</button>
       </div>
     </div>
@@ -977,24 +920,11 @@ function openConfigModal() {
   $("cfgSave").onclick = () => withButtonBusy($("cfgSave"), "guardando…", async () => {
     state.config.ui = { ...(state.config.ui || {}), theme: $("cfgTheme").value };
     state.config.extension = { ...(state.config.extension || {}), serverUrl: $("cfgDns").value.trim() };
-    await api("/api/config?async=true", { method: "PUT", body: state.config, label: "guardando configuración…" });
+    await api("/api/config?async=true", { method: "PUT", body: state.config, label: "guardando…" });
     applyThemeAndUi();
     toast("configuración guardada");
     closeModal();
   });
-  $("cfgTriage").onclick = async () => {
-    $("cfgTriage").disabled = true;
-    $("cfgTriageOut").textContent = "clasificando elementos sin ordenar con ONNX…";
-    try {
-      const r = await api("/api/agent/triage", { method: "POST", body: { dryRun: false } });
-      $("cfgTriageOut").textContent = `analizados: ${r.scanned} · clasificados: ${r.changed}`;
-      await syncState();
-    } catch (err) {
-      $("cfgTriageOut").textContent = `error: ${err.message}`;
-    } finally {
-      $("cfgTriage").disabled = false;
-    }
-  };
   $("impGo").onclick = async () => {
     const f = $("impF").files?.[0];
     if (!f) { toast("selecciona un archivo primero"); return; }
@@ -1005,7 +935,7 @@ function openConfigModal() {
         method: "POST",
         body: { filename: f.name, content, autoOrganize: $("impAuto").checked },
       });
-      toast(`importados ${res.imported} elementos (${res.format || "ok"})`);
+      toast(`importados ${res.imported} elementos`);
       closeModal();
       await syncState();
     } catch (err) {
@@ -1025,15 +955,87 @@ function startClock() {
   setInterval(tick, 30000);
 }
 
+async function moveBookmarkToCollection(bmId, targetColId) {
+  const item = state.items.find((x) => x.id === bmId);
+  if (!item || item.collectionId === targetColId) return;
+  try {
+    const res = await api(`/api/bookmarks/${encodeURIComponent(bmId)}`, {
+      method: "PUT",
+      label: "moviendo…",
+      body: { collectionId: targetColId, async: true },
+    });
+    if (res?.bookmark) {
+      upsertBookmarkInUi(res.bookmark);
+      if (state.selected?.id === bmId) {
+        state.selected = res.bookmark;
+        renderInspector();
+      }
+    }
+    const col = state.collections.find((c) => c.id === targetColId);
+    toast(col ? `movido a ${col.title}` : "quitado de la colección");
+  } catch (err) {
+    toast(`error: ${err.message}`);
+  }
+}
+
 function bindEvents() {
-  $("systemNav").onclick = (e) => { const b = e.target.closest("[data-view]"); if (b) { state.activeView = b.dataset.view; state.activeTag = null; renderAll(); } };
-  $("collectionsNav").onclick = (e) => { const b = e.target.closest("[data-view]"); if (b) { state.activeView = b.dataset.view; state.activeTag = null; renderAll(); } };
-  $("filtersNav").onclick = (e) => { const b = e.target.closest("[data-fq]"); if (b) { state.query = b.dataset.fq; $("searchInput").value = state.query; state.activeView = "all"; state.activeTag = null; renderAll(); } };
-  $("tagsNav").onclick = (e) => { const b = e.target.closest("[data-tag]"); if (b) { state.activeTag = state.activeTag === b.dataset.tag ? null : b.dataset.tag; renderAll(); } };
+  $("systemNav").onclick = (e) => { const b = e.target.closest("[data-view]"); if (b) { state.activeView = b.dataset.view; renderAll(); } };
+  $("collectionsNav").onclick = async (e) => {
+    const delBtn = e.target.closest("[data-del-col]");
+    if (delBtn) {
+      e.stopPropagation();
+      const colId = delBtn.dataset.delCol;
+      const colTitle = delBtn.dataset.delTitle || colId;
+      if (!confirm(`¿Eliminar la colección "${colTitle}"? Los elementos seguirán en Todos.`)) return;
+      try {
+        await api(`/api/collections/${encodeURIComponent(colId)}?async=true`, { method: "DELETE", label: "eliminando…" });
+        if (state.activeView === `col:${colId}`) state.activeView = "all";
+        await syncState();
+        toast(`colección "${colTitle}" eliminada`);
+      } catch (err) {
+        toast(`error: ${err.message}`);
+      }
+      return;
+    }
+    const b = e.target.closest("[data-view]");
+    if (b) { state.activeView = b.dataset.view; renderAll(); }
+  };
+  $("filtersNav").onclick = (e) => { const b = e.target.closest("[data-fq]"); if (b) { state.query = b.dataset.fq; $("searchInput").value = state.query; state.activeView = "all"; renderAll(); } };
   $("searchInput").oninput = (e) => { state.query = e.target.value; renderGrid(); };
   $("sortSelect").onchange = (e) => saveUiPref({ sortBy: e.target.value });
   $("viewSelect").onchange = (e) => saveUiPref({ viewMode: e.target.value });
   $("btnTheme").onclick = () => saveUiPref({ theme: state.config.ui?.theme === "dark" ? "light" : "dark" });
+
+  // Drag-and-drop bookmark cards onto collections in the sidebar to move between collections
+  $("bmGrid").addEventListener("dragstart", (e) => {
+    const card = e.target.closest(".bm-card");
+    if (!card) return;
+    e.dataTransfer.setData("text/plain", card.dataset.id || "");
+    e.dataTransfer.effectAllowed = "move";
+  });
+
+  const sidebarScroll = document.querySelector(".sidebar-scroll");
+  if (sidebarScroll) {
+    sidebarScroll.addEventListener("dragover", (e) => {
+      const target = e.target.closest("[data-drop-col]");
+      if (!target) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      target.classList.add("drag-over");
+    });
+    sidebarScroll.addEventListener("dragleave", (e) => {
+      const target = e.target.closest("[data-drop-col]");
+      if (target) target.classList.remove("drag-over");
+    });
+    sidebarScroll.addEventListener("drop", async (e) => {
+      const target = e.target.closest("[data-drop-col]");
+      if (!target) return;
+      e.preventDefault();
+      target.classList.remove("drag-over");
+      const bmId = e.dataTransfer.getData("text/plain");
+      if (bmId) await moveBookmarkToCollection(bmId, target.dataset.dropCol);
+    });
+  }
 
   $("bmGrid").onclick = (e) => {
     const card = e.target.closest(".bm-card");
@@ -1051,7 +1053,6 @@ function bindEvents() {
   if ($("btnBulkToggle")) $("btnBulkToggle").onclick = () => { state.bulkMode = !state.bulkMode; state.bulkIds.clear(); $("bulkBar").classList.toggle("visible", state.bulkMode); renderGrid(); };
   $("btnBulkCancel").onclick = () => { state.bulkMode = false; state.bulkIds.clear(); $("bulkBar").classList.remove("visible"); renderGrid(); };
   $("btnBulkMove").onclick = async () => { await api("/api/bookmarks/bulk", { method: "POST", body: { ids: [...state.bulkIds], action: "move", collectionId: $("bulkCol").value } }); $("btnBulkCancel").click(); await syncState(); };
-  $("btnBulkTag").onclick = async () => { const raw = prompt("Etiquetas (coma):"); if (!raw) return; await api("/api/bookmarks/bulk", { method: "POST", body: { ids: [...state.bulkIds], action: "addTags", tags: raw.split(",").map((s) => s.trim()) } }); $("btnBulkCancel").click(); await syncState(); };
   $("btnBulkTrash").onclick = async () => { await api("/api/bookmarks/bulk", { method: "POST", body: { ids: [...state.bulkIds], action: "trash" } }); $("btnBulkCancel").click(); await syncState(); };
 
   $("btnAdd").onclick = (e) => { e.stopPropagation(); openQuickPopover(); };
