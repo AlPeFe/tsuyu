@@ -229,6 +229,7 @@ public static class WebServer
                     bm.Source = itemSrc.Trim().ToLowerInvariant();
                 else if (meta is not null && !string.IsNullOrWhiteSpace(meta.Source))
                     bm.Source = meta.Source;
+
                 if (body["fileKind"]?.GetValue<string>() is string fk && !string.IsNullOrWhiteSpace(fk))
                     bm.FileKind = fk.Trim().ToLowerInvariant();
             }
@@ -407,16 +408,69 @@ public static class WebServer
         {
             var body = (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject()
                        ?? throw new TsuyuException("Payload JSON inválido");
-            var filename = (body["filename"]?.GetValue<string>() ?? "import.json").ToLowerInvariant();
+            var filename = body["filename"]?.GetValue<string>() ?? "import.json";
             var content = body["content"]?.GetValue<string>() ?? "";
-            List<Bookmark> bms = filename.EndsWith(".csv")
-                ? Models.ParseRaindropCsv(content)
-                : (filename.EndsWith(".html") || filename.EndsWith(".htm"))
-                    ? Models.ParseNetscapeHtml(content)
-                    : ParseJsonImport(content);
+            var lowerName = filename.ToLowerInvariant();
+
             using var store = OpenStore();
-            var commit = await store.SaveBookmarksAsync(bms, message: $"import: {bms.Count} bookmarks from {filename}", ct: ct);
-            return Results.Ok(new { imported = bms.Count, commit });
+            var knownCols = (await store.GetCollectionsAsync(ct)).Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            List<Bookmark> bms;
+            string detectedFormat;
+            if (lowerName.EndsWith(".csv"))
+            {
+                detectedFormat = "RaindropCsv";
+                bms = Models.ParseRaindropCsv(content);
+            }
+            else
+            {
+                var fmt = UniversalImporter.DetectFormat(filename, content);
+                if (fmt != ImportFormat.Unknown)
+                {
+                    detectedFormat = fmt.ToString();
+                    var imported = UniversalImporter.ParseAuto(filename, content);
+                    bms = imported.Select(i => Models.FromImportedItem(i, knownCols)).ToList();
+                }
+                else
+                {
+                    detectedFormat = "TsuyuJson";
+                    bms = ParseJsonImport(content);
+                }
+            }
+
+            var commit = bms.Count > 0
+                ? await store.SaveBookmarksAsync(bms, message: $"import({detectedFormat}): {bms.Count} items from {Path.GetFileName(filename)}", ct: ct)
+                : null;
+            return Results.Ok(new { imported = bms.Count, format = detectedFormat, commit });
+        }));
+
+        app.MapPost("/api/files/classify", async (HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
+        {
+            var body = (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject()
+                       ?? throw new TsuyuException("Payload JSON inválido");
+            var path = body["path"]?.GetValue<string>();
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                if (Directory.Exists(path))
+                {
+                    bool recursive = body["recursive"]?.GetValue<bool>() ?? false;
+                    var plan = FileClassifier.OrganizeDirectoryPlan(path, recursive);
+                    return Results.Ok(plan);
+                }
+                if (File.Exists(path))
+                {
+                    var single = await FileClassifier.ClassifyAsync(path, ct);
+                    return Results.Ok(single);
+                }
+                throw new TsuyuException($"Ruta no encontrada: {path}");
+            }
+            if (body["paths"] is JsonArray arr)
+            {
+                var paths = arr.Select(x => x?.GetValue<string>() ?? "").Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+                var batch = await FileClassifier.ClassifyBatchAsync(paths, ct);
+                return Results.Ok(batch);
+            }
+            throw new TsuyuException("Indica `path` (archivo o carpeta) o `paths` (array).");
         }));
 
         app.MapGet("/api/bookmarks/export", (string? format, CancellationToken ct) => HandleApiAsync(async () =>
