@@ -131,6 +131,8 @@ public static class WebServer
         var vaultLock = new SemaphoreSlim(1, 1);
         JsonObject? cachedState = null;
         DateTimeOffset cachedStateAt = DateTimeOffset.MinValue;
+        var bookmarkCache = new System.Collections.Concurrent.ConcurrentDictionary<string, Bookmark>(StringComparer.Ordinal);
+        var snapshotCache = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
         var cacheTtl = TimeSpan.FromMinutes(5);
 
         async Task<JsonObject> GetOrLoadStateAsync(bool forceRefresh, CancellationToken ct)
@@ -146,6 +148,7 @@ public static class WebServer
                 using var store = OpenStore();
                 cachedState = await store.PullStateAsync(ct);
                 cachedStateAt = DateTimeOffset.UtcNow;
+                if (forceRefresh) { bookmarkCache.Clear(); snapshotCache.Clear(); }
                 return cachedState;
             }
             finally { vaultLock.Release(); }
@@ -153,6 +156,14 @@ public static class WebServer
 
         void UpdateCachedItems(IEnumerable<Bookmark> saved, string? newHeadSha, string? removePermanentId = null)
         {
+            if (!string.IsNullOrEmpty(removePermanentId))
+            {
+                bookmarkCache.TryRemove(removePermanentId, out _);
+                snapshotCache.TryRemove(removePermanentId, out _);
+            }
+            var savedList = saved.ToList();
+            foreach (var bm in savedList) bookmarkCache[bm.Id] = bm;
+
             if (cachedState is null) return;
             if (!string.IsNullOrEmpty(newHeadSha)) cachedState["headSha"] = newHeadSha;
             var current = cachedState["items"] is JsonArray arr
@@ -160,13 +171,13 @@ public static class WebServer
                 : new List<BookmarkIndexEntry>();
             var byId = current.ToDictionary(i => i.Id, i => i);
             if (!string.IsNullOrEmpty(removePermanentId)) byId.Remove(removePermanentId);
-            foreach (var bm in saved) byId[bm.Id] = Models.ToIndexEntry(bm);
+            foreach (var bm in savedList) byId[bm.Id] = Models.ToIndexEntry(bm);
             var sorted = byId.Values.OrderByDescending(x => x.Created, StringComparer.Ordinal).ToList();
             cachedState["items"] = JsonSerializer.SerializeToNode(sorted, JsonDefaults.Indented);
             cachedStateAt = DateTimeOffset.UtcNow;
         }
 
-        void InvalidateCache() { cachedState = null; cachedStateAt = DateTimeOffset.MinValue; }
+        void InvalidateCache() { cachedState = null; cachedStateAt = DateTimeOffset.MinValue; bookmarkCache.Clear(); snapshotCache.Clear(); }
 
         // ---- Full Vault State ----
         app.MapGet("/api/state", (CancellationToken ct) => HandleApiAsync(async () =>
@@ -185,11 +196,22 @@ public static class WebServer
         app.MapGet("/api/bookmarks/{id}", (string id, bool? includeSnapshot, CancellationToken ct) => HandleApiAsync(async () =>
         {
             using var store = OpenStore();
-            var bm = await store.GetBookmarkAsync(id, ct);
-            if (bm is null) return Results.NotFound(new { error = $"Bookmark no encontrado: {id}" });
+            if (!bookmarkCache.TryGetValue(id, out var bm))
+            {
+                bm = await store.GetBookmarkAsync(id, ct);
+                if (bm is null) return Results.NotFound(new { error = $"Bookmark no encontrado: {id}" });
+                bookmarkCache[id] = bm;
+            }
             var node = JsonSerializer.SerializeToNode(bm, JsonDefaults.Indented)!.AsObject();
             if (includeSnapshot == true && !string.IsNullOrWhiteSpace(bm.SnapshotPath))
-                node["snapshotMarkdown"] = await store.GetSnapshotAsync(id, ct);
+            {
+                if (!snapshotCache.TryGetValue(id, out var snap))
+                {
+                    snap = await store.GetSnapshotAsync(id, ct);
+                    if (snap is not null) snapshotCache[id] = snap;
+                }
+                node["snapshotMarkdown"] = snap;
+            }
             return Results.Content(node.ToJsonString(JsonDefaults.Compact), "application/json");
         }));
 
@@ -295,6 +317,8 @@ public static class WebServer
                 });
             }
 
+            // Run ONNX/LLM classification and thumbnail capture in parallel to cut latency in half
+            Task<OrganizeSuggestion?> orgTask = Task.FromResult<OrganizeSuggestion?>(null);
             if (autoOrganize)
             {
                 var cfg = currentState["config"] as JsonObject ?? await store.GetConfigAsync(ct);
@@ -302,9 +326,19 @@ public static class WebServer
                     ? JsonSerializer.Deserialize<List<CollectionItem>>(colArr.ToJsonString(), JsonDefaults.Indented) ?? []
                     : await store.GetCollectionsAsync(ct);
                 var allTags = index.SelectMany(i => i.Tags).Distinct().ToList();
-                var sugg = await AgentEngine.OrganizeBookmarkAsync(bm, cols, allTags, cfg, ct);
-                AgentEngine.ApplyOrganize(bm, sugg);
+                orgTask = Task.Run<OrganizeSuggestion?>(async () => await AgentEngine.OrganizeBookmarkAsync(bm, cols, allTags, cfg, ct), ct);
             }
+
+            Dictionary<string, byte[]>? thumbnails = null;
+            var thumbBytes = MetadataFetcher.DecodeDataUrlOrBase64(body["thumbnailBase64"]?.GetValue<string>(), out var thumbExt);
+            Task<(byte[] Bytes, string Ext)?> thumbTask = (thumbBytes is null && !string.IsNullOrEmpty(bm.Url) && (body["captureThumbnail"]?.GetValue<bool>() ?? true))
+                ? MetadataFetcher.CaptureThumbnailAsync(bm.Url, bm.Cover, ct)
+                : Task.FromResult<(byte[] Bytes, string Ext)?>(null);
+
+            await Task.WhenAll(orgTask, thumbTask);
+
+            if (orgTask.Result is { } sugg)
+                AgentEngine.ApplyOrganize(bm, sugg);
 
             Dictionary<string, string>? snapshots = null;
             var snapMd = body["snapshotMarkdown"]?.GetValue<string>() ?? meta?.SnapshotMarkdown;
@@ -312,18 +346,13 @@ public static class WebServer
             {
                 bm.SnapshotPath = $"snapshots/{bm.Id}.md";
                 snapshots = new() { [bm.Id] = snapMd! };
+                snapshotCache[bm.Id] = snapMd!;
             }
 
-            Dictionary<string, byte[]>? thumbnails = null;
-            var thumbBytes = MetadataFetcher.DecodeDataUrlOrBase64(body["thumbnailBase64"]?.GetValue<string>(), out var thumbExt);
-            if (thumbBytes is null && !string.IsNullOrEmpty(bm.Url) && (body["captureThumbnail"]?.GetValue<bool>() ?? true))
+            if (thumbBytes is null && thumbTask.Result is { } captured)
             {
-                var captured = await MetadataFetcher.CaptureThumbnailAsync(bm.Url, bm.Cover, ct);
-                if (captured is not null)
-                {
-                    thumbBytes = captured.Value.Bytes;
-                    thumbExt = captured.Value.Ext;
-                }
+                thumbBytes = captured.Bytes;
+                thumbExt = captured.Ext;
             }
             if (thumbBytes is not null)
             {
