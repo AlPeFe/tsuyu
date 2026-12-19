@@ -292,30 +292,121 @@ a:hover {
   overflow: hidden;
 }
 
-.quick-add-bar {
+.add-split {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.add-split-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.add-split-caret {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: none;
+  padding-left: 7px;
+  padding-right: 7px;
+}
+
+.popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: min(440px, 88vw);
+  background: var(--surface);
+  border: 1px solid var(--bezel);
+  border-radius: var(--radius-md);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.popover[hidden] {
+  display: none;
+}
+
+.popover-quick {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 16px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--rule);
+  gap: 6px;
 }
 
-.quick-input {
-  flex: 1;
-  min-width: 220px;
+.popover-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent-ink, var(--ink));
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.popover-menu {
+  width: 190px;
+  padding: 4px;
+  gap: 2px;
+}
+
+.menu-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-xs);
+  padding: 7px 9px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.menu-item:hover {
   background: var(--well);
-  border: 1px solid var(--well-outline);
-  border-radius: var(--radius-sm);
-  padding: 8px 11px;
-  font-size: 13px;
 }
 
-.quick-input:focus {
-  outline: none;
+.subbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ghost-select,
+.ghost-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  padding: 4px 7px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ghost-select:hover,
+.ghost-btn:hover {
+  color: var(--ink);
   background: var(--surface);
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent);
+  border-color: var(--rule);
+}
+
+.export-wrap {
+  position: relative;
+  display: inline-flex;
 }
 
 .config-section {

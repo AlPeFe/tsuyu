@@ -87,10 +87,8 @@ function applyThemeAndUi() {
   }
   $("btnTheme").textContent = theme === "dark" ? "dark" : "putty";
   $("sortSelect").value = ui.sortBy || "created_desc";
-  for (const b of $("viewModes").querySelectorAll("button")) {
-    b.classList.toggle("active", b.dataset.mode === (ui.viewMode || "cards"));
-  }
-  $("bmGrid").className = `bm-grid mode-${ui.viewMode || "cards"}`;
+  $("viewSelect").value = ui.viewMode || "list";
+  $("bmGrid").className = `bm-grid mode-${ui.viewMode || "list"}`;
 }
 
 async function saveUiPref(patch) {
@@ -306,7 +304,7 @@ function renderGrid() {
   const colMap = new Map(state.collections.map((c) => [c.id, c]));
 
   if (!list.length) {
-    $("bmGrid").innerHTML = `<div class="empty" style="grid-column:1/-1">Sin elementos en esta vista. Pega una URL o nota en la barra superior y pulsa <strong>Enter</strong>.</div>`;
+    $("bmGrid").innerHTML = `<div class="empty" style="grid-column:1/-1">Sin elementos en esta vista. Pulsa <strong>+ Añadir</strong> (o la tecla <strong>n</strong>) para guardar una URL o nota.</div>`;
     return;
   }
 
@@ -587,6 +585,32 @@ function extractSharedPayload(search = window.location.search) {
   };
 }
 
+function closePopovers() {
+  $("addPopover").hidden = true;
+  $("addMenu").hidden = true;
+  $("exportMenu").hidden = true;
+}
+
+function openQuickPopover() {
+  const wasHidden = $("addPopover").hidden;
+  closePopovers();
+  if (wasHidden) {
+    $("addPopover").hidden = false;
+    $("quickInput").focus();
+    $("quickInput").select();
+  }
+}
+
+async function exportBookmarks(fmt) {
+  const headers = getApiKey() ? { Authorization: `Bearer ${getApiKey()}` } : {};
+  const resp = await fetch(`/api/bookmarks/export?format=${fmt}`, { headers });
+  const blob = await resp.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `tsuyu-export.${fmt === "markdown" ? "md" : fmt}`;
+  a.click();
+}
+
 async function quickSaveFromBar() {
   const input = $("quickInput");
   const btn = $("btnQuickSave");
@@ -615,10 +639,11 @@ async function quickSaveFromBar() {
         autoOrganize: true,
         fetchMetadata: !isPureNote,
         saveSnapshot: !isPureNote,
-        source: "quick-bar",
+        source: "quick-add",
       },
     });
     input.value = "";
+    closePopovers();
     const bm = res.bookmark || {};
     const tagPreview = (bm.tags || []).slice(0, 3).map((t) => `#${t}`).join(" ");
     toast(`guardado en ${bm.collectionId || "unsorted"}${tagPreview ? ` · ${tagPreview}` : ""}`);
@@ -629,7 +654,6 @@ async function quickSaveFromBar() {
   } finally {
     btn.disabled = false;
     input.disabled = false;
-    input.focus();
   }
 }
 
@@ -829,16 +853,7 @@ function openConfigModal() {
     }
   };
   for (const b of $("modalBox").querySelectorAll("[data-exp]")) {
-    b.onclick = async () => {
-      const fmt = b.dataset.exp;
-      const headers = getApiKey() ? { Authorization: `Bearer ${getApiKey()}` } : {};
-      const resp = await fetch(`/api/bookmarks/export?format=${fmt}`, { headers });
-      const blob = await resp.blob();
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `tsuyu-export.${fmt === "markdown" ? "md" : fmt}`;
-      a.click();
-    };
+    b.onclick = () => exportBookmarks(b.dataset.exp);
   }
 }
 
@@ -856,7 +871,7 @@ function bindEvents() {
   $("tagsNav").onclick = (e) => { const b = e.target.closest("[data-tag]"); if (b) { state.activeTag = state.activeTag === b.dataset.tag ? null : b.dataset.tag; renderAll(); } };
   $("searchInput").oninput = (e) => { state.query = e.target.value; renderGrid(); };
   $("sortSelect").onchange = (e) => saveUiPref({ sortBy: e.target.value });
-  $("viewModes").onclick = (e) => { const b = e.target.closest("button[data-mode]"); if (b) saveUiPref({ viewMode: b.dataset.mode }); };
+  $("viewSelect").onchange = (e) => saveUiPref({ viewMode: e.target.value });
   $("btnTheme").onclick = () => saveUiPref({ theme: state.config.ui?.theme === "dark" ? "light" : "dark" });
 
   $("bmGrid").onclick = (e) => {
@@ -878,15 +893,48 @@ function bindEvents() {
   $("btnBulkTag").onclick = async () => { const raw = prompt("Etiquetas (coma):"); if (!raw) return; await api("/api/bookmarks/bulk", { method: "POST", body: { ids: [...state.bulkIds], action: "addTags", tags: raw.split(",").map((s) => s.trim()) } }); $("btnBulkCancel").click(); await syncState(); };
   $("btnBulkTrash").onclick = async () => { await api("/api/bookmarks/bulk", { method: "POST", body: { ids: [...state.bulkIds], action: "trash" } }); $("btnBulkCancel").click(); await syncState(); };
 
+  $("btnAdd").onclick = (e) => { e.stopPropagation(); openQuickPopover(); };
+  $("btnAddMenu").onclick = (e) => {
+    e.stopPropagation();
+    const wasHidden = $("addMenu").hidden;
+    closePopovers();
+    $("addMenu").hidden = !wasHidden;
+  };
+  $("addMenu").onclick = (e) => {
+    const btn = e.target.closest("[data-add-mode]");
+    if (!btn) return;
+    closePopovers();
+    const mode = btn.dataset.addMode;
+    if (mode === "url") openQuickPopover();
+    else if (mode === "note") openAddModal({ url: "", note: "" });
+    else openAddModal();
+  };
   $("btnQuickSave").onclick = quickSaveFromBar;
   $("quickInput").addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); quickSaveFromBar(); }
+    else if (e.key === "Escape") closePopovers();
   });
   $("btnAddMore").onclick = () => {
     const val = ($("quickInput").value || "").trim();
+    closePopovers();
     const m = val.match(/https?:\/\/[^\s<>"]+/i);
     openAddModal(m ? { url: trimTrailingUrlPunct(m[0]), note: val.replace(m[0], "").trim() } : (val ? { note: val } : null));
   };
+  $("btnExportMenu").onclick = (e) => {
+    e.stopPropagation();
+    const wasHidden = $("exportMenu").hidden;
+    closePopovers();
+    $("exportMenu").hidden = !wasHidden;
+  };
+  $("exportMenu").onclick = (e) => {
+    const btn = e.target.closest("[data-quick-exp]");
+    if (!btn) return;
+    closePopovers();
+    exportBookmarks(btn.dataset.quickExp);
+  };
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("#addSplit") && !e.target.closest(".export-wrap")) closePopovers();
+  });
   $("btnNewCol").onclick = openNewColModal;
   $("btnConfig").onclick = openConfigModal;
   $("btnSync").onclick = syncState;
@@ -894,11 +942,11 @@ function bindEvents() {
   $("modalBackdrop").onclick = (e) => { if (e.target === $("modalBackdrop")) closeModal(); };
 
   document.addEventListener("keydown", (e) => {
-    if (e.target.matches("input, textarea, select")) { if (e.key === "Escape") e.target.blur(); return; }
+    if (e.target.matches("input, textarea, select")) { if (e.key === "Escape") { e.target.blur(); closePopovers(); } return; }
     if (e.key === "/") { e.preventDefault(); $("searchInput").focus(); }
-    else if (e.key === "n") { e.preventDefault(); $("quickInput").focus(); }
+    else if (e.key === "n") { e.preventDefault(); openQuickPopover(); }
     else if (e.key === "r") { e.preventDefault(); syncState(); }
-    else if (e.key === "Escape") { closeModal(); closeInspector(); }
+    else if (e.key === "Escape") { closePopovers(); closeModal(); closeInspector(); }
   });
 }
 
