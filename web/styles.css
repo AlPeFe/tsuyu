@@ -96,7 +96,85 @@ a:hover {
 }
 
 .led.err { background: var(--danger); }
-.led.busy { opacity: 0.45; }
+.led.busy {
+  background: var(--accent);
+  animation: tsuyu-pulse 0.9s ease-in-out infinite;
+}
+
+@keyframes tsuyu-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.85); }
+}
+
+.top-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 90;
+  pointer-events: none;
+  opacity: 0;
+  background: transparent;
+  overflow: hidden;
+  transition: opacity 0.15s ease;
+}
+
+.top-progress.active {
+  opacity: 1;
+}
+
+.top-progress::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  background: var(--accent);
+  animation: tsuyu-bar 1.05s ease-in-out infinite;
+}
+
+@keyframes tsuyu-bar {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(360%); }
+}
+
+.busy-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.busy-badge[hidden] {
+  display: none;
+}
+
+.spinner {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 1.8px solid color-mix(in srgb, var(--ink) 25%, transparent);
+  border-top-color: var(--ink);
+  border-radius: 50%;
+  animation: tsuyu-spin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes tsuyu-spin {
+  to { transform: rotate(360deg); }
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
 
 /* Micro-pills (AlPeFe palette) */
 .pill {

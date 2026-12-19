@@ -6,6 +6,44 @@
 const API_KEY_STORAGE = "tsuyu_api_key_v1";
 const STATE_CACHE_KEY = "tsuyu_state_cache_v1";
 let isQuickSaving = false;
+let busyCount = 0;
+const busyLabels = [];
+
+function startBusy(label = "trabajando…") {
+  busyCount++;
+  busyLabels.push(label);
+  $("topProgress").classList.add("active");
+  $("busyText").textContent = label;
+  $("busyBadge").hidden = false;
+  setLed("busy");
+}
+
+function endBusy(ok = true) {
+  busyCount = Math.max(0, busyCount - 1);
+  busyLabels.pop();
+  if (busyCount === 0) {
+    $("topProgress").classList.remove("active");
+    $("busyBadge").hidden = true;
+    setLed(ok ? "ok" : "err");
+  } else {
+    $("busyText").textContent = busyLabels[busyLabels.length - 1] || "trabajando…";
+  }
+}
+
+async function withButtonBusy(btn, busyText, fn) {
+  if (!btn || btn.disabled) return;
+  const orig = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner"></span> ${esc(busyText)}`;
+  try {
+    return await fn();
+  } catch (err) {
+    toast(`error: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = orig;
+  }
+}
 
 const state = {
   repo: "",
@@ -53,29 +91,37 @@ function setLed(mode) {
   led.className = `led ${mode === "err" ? "err" : mode === "busy" ? "busy" : ""}`;
 }
 
-async function api(path, { method = "GET", body = null } = {}) {
+async function api(path, { method = "GET", body = null, label = null } = {}) {
   const headers = {};
   const key = getApiKey();
   if (key) headers.Authorization = `Bearer ${key}`;
   if (body !== null) headers["Content-Type"] = "application/json";
 
-  const resp = await fetch(path, {
-    method,
-    headers,
-    body: body !== null ? JSON.stringify(body) : undefined,
-    cache: "no-store",
-  });
+  const opLabel = label || (method === "GET" ? "cargando…" : "guardando…");
+  startBusy(opLabel);
+  let ok = false;
+  try {
+    const resp = await fetch(path, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : undefined,
+      cache: "no-store",
+    });
 
-  if (resp.status === 401) {
-    openApiKeyModal("El servidor requiere TSUYU_API_KEY.");
-    throw new Error("No autorizado (401)");
+    if (resp.status === 401) {
+      openApiKeyModal("El servidor requiere TSUYU_API_KEY.");
+      throw new Error("No autorizado (401)");
+    }
+
+    const text = await resp.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (!resp.ok) throw new Error((data && data.error) || text || `HTTP ${resp.status}`);
+    ok = true;
+    return data;
+  } finally {
+    endBusy(ok);
   }
-
-  const text = await resp.text();
-  let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
-  if (!resp.ok) throw new Error((data && data.error) || text || `HTTP ${resp.status}`);
-  return data;
 }
 
 function applyThemeAndUi() {
@@ -396,17 +442,23 @@ function renderGrid() {
 }
 
 async function openInspector(id) {
-  setLed("busy");
+  const preview = state.items.find((x) => x.id === id);
+  $("workspace").classList.add("inspector-open");
+  if (preview) {
+    $("inspector").innerHTML = `
+      <div class="modal-hdr"><h2>detalle</h2><button id="btnCloseInsp" class="key key-sm">x</button></div>
+      <div style="display:flex;align-items:center;gap:8px;padding:12px 0;color:var(--muted);font-size:12px">
+        <span class="spinner"></span> cargando detalle de <strong>${esc(preview.title)}</strong>…
+      </div>`;
+    $("btnCloseInsp").onclick = closeInspector;
+  }
   try {
-    const bm = await api(`/api/bookmarks/${encodeURIComponent(id)}?includeSnapshot=true`);
+    const bm = await api(`/api/bookmarks/${encodeURIComponent(id)}?includeSnapshot=true`, { label: "cargando detalle…" });
     state.selected = bm;
     state.selectedSnapshot = bm.snapshotMarkdown || null;
-    $("workspace").classList.add("inspector-open");
     renderInspector();
     renderGrid();
-    setLed("ok");
   } catch (err) {
-    setLed("err");
     toast(`error: ${err.message}`);
   }
 }
@@ -478,22 +530,17 @@ function renderInspector() {
 
   $("btnCloseInsp").onclick = closeInspector;
 
-  if ($("btnRecapture")) $("btnRecapture").onclick = async () => {
-    $("btnRecapture").disabled = true;
-    try {
-      await api(`/api/bookmarks/${encodeURIComponent(bm.id)}/thumbnail`, { method: "POST", body: {} });
-      toast("mini captura actualizada en GitHub");
-      await syncState();
-      openInspector(bm.id);
-    } catch (err) {
-      toast(`error: ${err.message}`);
-      $("btnRecapture").disabled = false;
-    }
-  };
+  if ($("btnRecapture")) $("btnRecapture").onclick = () => withButtonBusy($("btnRecapture"), "capturando…", async () => {
+    await api(`/api/bookmarks/${encodeURIComponent(bm.id)}/thumbnail`, { method: "POST", body: {}, label: "capturando miniatura…" });
+    toast("mini captura actualizada en GitHub");
+    await syncState();
+    openInspector(bm.id);
+  });
 
-  $("btnInspAuto").onclick = async () => {
+  $("btnInspAuto").onclick = () => withButtonBusy($("btnInspAuto"), "clasificando…", async () => {
     const sugg = await api("/api/agent/organize", {
       method: "POST",
+      label: "clasificando con ONNX…",
       body: {
         url: $("iUrl").value,
         title: $("iTitle").value,
@@ -506,9 +553,9 @@ function renderInspector() {
     $("iTags").value = (sugg.tags || []).join(", ");
     $("iType").value = sugg.type;
     toast(`clasificado (${sugg.engine}): ${sugg.collectionId}`);
-  };
+  });
 
-  $("btnInspSave").onclick = async () => {
+  $("btnInspSave").onclick = () => withButtonBusy($("btnInspSave"), "guardando…", async () => {
     const payload = {
       title: $("iTitle").value,
       url: $("iUrl").value,
@@ -520,36 +567,51 @@ function renderInspector() {
       favorite: $("iFav").checked,
       highlights: bm.highlights || [],
     };
-    const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: payload });
+    const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: payload, label: "guardando cambios…" });
     state.selected = res.bookmark;
+    upsertBookmarkInUi(res.bookmark, res.commit?.commitSha);
     toast(`guardado (${res.commit.commitSha.slice(0, 7)})`);
-    await syncState();
     renderInspector();
-  };
+  });
 
-  $("btnAddHl").onclick = async () => {
+  $("btnAddHl").onclick = () => withButtonBusy($("btnAddHl"), "…", async () => {
     const text = $("iNewHl").value.trim();
     if (!text) return;
     bm.highlights = [...(bm.highlights || []), { id: `hl_${Date.now()}`, text, note: "", color: "#f4d35e", created: new Date().toISOString() }];
-    const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { highlights: bm.highlights } });
+    const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { highlights: bm.highlights }, label: "guardando destacado…" });
     state.selected = res.bookmark;
-    await syncState();
+    upsertBookmarkInUi(res.bookmark, res.commit?.commitSha);
     renderInspector();
-  };
+  });
 
   for (const b of $("inspector").querySelectorAll("[data-del-hl]")) {
-    b.onclick = async () => {
+    b.onclick = () => withButtonBusy(b, "…", async () => {
       bm.highlights = (bm.highlights || []).filter((h) => h.id !== b.dataset.delHl);
-      const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { highlights: bm.highlights } });
+      const res = await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { highlights: bm.highlights }, label: "actualizando…" });
       state.selected = res.bookmark;
-      await syncState();
+      upsertBookmarkInUi(res.bookmark, res.commit?.commitSha);
       renderInspector();
-    };
+    });
   }
 
-  if ($("btnTrash")) $("btnTrash").onclick = async () => { await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "DELETE" }); closeInspector(); await syncState(); };
-  if ($("btnRestore")) $("btnRestore").onclick = async () => { await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { trashed: false } }); await syncState(); openInspector(bm.id); };
-  if ($("btnDelPerm")) $("btnDelPerm").onclick = async () => { await api(`/api/bookmarks/${encodeURIComponent(bm.id)}?permanent=true`, { method: "DELETE" }); closeInspector(); await syncState(); };
+  if ($("btnTrash")) $("btnTrash").onclick = () => withButtonBusy($("btnTrash"), "moviendo…", async () => {
+    await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "DELETE", label: "moviendo a papelera…" });
+    closeInspector();
+    await syncState();
+    toast("movido a papelera");
+  });
+  if ($("btnRestore")) $("btnRestore").onclick = () => withButtonBusy($("btnRestore"), "restaurando…", async () => {
+    await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { trashed: false }, label: "restaurando…" });
+    await syncState();
+    openInspector(bm.id);
+    toast("restaurado");
+  });
+  if ($("btnDelPerm")) $("btnDelPerm").onclick = () => withButtonBusy($("btnDelPerm"), "borrando…", async () => {
+    await api(`/api/bookmarks/${encodeURIComponent(bm.id)}?permanent=true`, { method: "DELETE", label: "borrando definitivo…" });
+    closeInspector();
+    await syncState();
+    toast("borrado definitivamente");
+  });
 }
 
 function openModal(html) {
@@ -685,12 +747,13 @@ async function quickSaveFromBar() {
 
   isQuickSaving = true;
   btn.disabled = true;
-  btn.textContent = "guardando…";
+  btn.innerHTML = `<span class="spinner"></span> guardando…`;
   input.disabled = true;
-  setLed("busy");
+  if ($("quickStatus")) $("quickStatus").innerHTML = `<span class="spinner"></span> ${isPureNote ? "clasificando nota (ONNX)…" : "leyendo enlace y clasificando (ONNX)…"}`;
   try {
     const res = await api("/api/bookmarks", {
       method: "POST",
+      label: isPureNote ? "guardando nota…" : "leyendo enlace + ONNX…",
       body: {
         url,
         title: isPureNote ? (leftover.length > 72 ? leftover.slice(0, 72) + "…" : leftover) : (leftover || undefined),
@@ -707,17 +770,16 @@ async function quickSaveFromBar() {
     closePopovers();
     const bm = res.bookmark || {};
     upsertBookmarkInUi(bm, res.commit?.commitSha);
-    setLed("ok");
     const tagPreview = (bm.tags || []).slice(0, 3).map((t) => `#${t}`).join(" ");
     toast(`${res.updated ? "actualizado" : "guardado"} en ${bm.collectionId || "unsorted"}${tagPreview ? ` · ${tagPreview}` : ""}`);
   } catch (err) {
-    setLed("err");
     toast(`error: ${err.message}`);
   } finally {
     isQuickSaving = false;
     btn.disabled = false;
     btn.textContent = "guardar";
     input.disabled = false;
+    if ($("quickStatus")) $("quickStatus").textContent = "clasificación automática ONNX";
   }
 }
 
@@ -753,22 +815,18 @@ function openAddModal(prefill = null) {
     </div>
   `);
   $("mX").onclick = closeModal;
-  $("aFetch").onclick = async () => {
+  $("aFetch").onclick = () => withButtonBusy($("aFetch"), "leyendo…", async () => {
     const url = $("aUrl").value.trim();
     if (!url) { toast("introduce una url para leer metadatos"); return; }
-    try {
-      const meta = await api("/api/fetch-metadata", { method: "POST", body: { url, snapshot: false } });
-      if (!$("aTitle").value) $("aTitle").value = meta.title || "";
-      if (!$("aExcerpt").value) $("aExcerpt").value = meta.excerpt || "";
-      if (!$("aTags").value && Array.isArray(meta.suggestedTags) && meta.suggestedTags.length) {
-        $("aTags").value = meta.suggestedTags.join(", ");
-      }
-      toast("metadatos leídos");
-    } catch (err) {
-      toast(`error: ${err.message}`);
+    const meta = await api("/api/fetch-metadata", { method: "POST", body: { url, snapshot: false }, label: "leyendo metadatos…" });
+    if (!$("aTitle").value) $("aTitle").value = meta.title || "";
+    if (!$("aExcerpt").value) $("aExcerpt").value = meta.excerpt || "";
+    if (!$("aTags").value && Array.isArray(meta.suggestedTags) && meta.suggestedTags.length) {
+      $("aTags").value = meta.suggestedTags.join(", ");
     }
-  };
-  $("aSave").onclick = async () => {
+    toast("metadatos leídos");
+  });
+  $("aSave").onclick = () => withButtonBusy($("aSave"), "guardando…", async () => {
     const url = $("aUrl").value.trim();
     const title = $("aTitle").value.trim();
     const excerpt = $("aExcerpt").value.trim();
@@ -778,33 +836,27 @@ function openAddModal(prefill = null) {
       return;
     }
     const isPureNote = !url;
-    $("aSave").disabled = true;
-    try {
-      const res = await api("/api/bookmarks", {
-        method: "POST",
-        body: {
-          url,
-          title: title || undefined,
-          excerpt: excerpt || undefined,
-          note,
-          collectionId: $("aCol").value,
-          tags: $("aTags").value.split(",").map((s) => s.trim()).filter(Boolean),
-          type: isPureNote ? "note" : undefined,
-          autoOrganize: $("aAuto").checked,
-          saveSnapshot: isPureNote ? false : $("aSnap").checked,
-          fetchMetadata: !isPureNote,
-          source: data.source || "web",
-        },
-      });
-      upsertBookmarkInUi(res.bookmark, res.commit?.commitSha);
-      toast(`${res.updated ? "actualizado" : "guardado"} en ${res.bookmark?.collectionId || "unsorted"} (${res.commit.commitSha.slice(0, 7)})`);
-      closeModal();
-      setLed("ok");
-    } catch (err) {
-      toast(`error: ${err.message}`);
-      $("aSave").disabled = false;
-    }
-  };
+    const res = await api("/api/bookmarks", {
+      method: "POST",
+      label: isPureNote ? "guardando nota…" : "leyendo enlace + ONNX…",
+      body: {
+        url,
+        title: title || undefined,
+        excerpt: excerpt || undefined,
+        note,
+        collectionId: $("aCol").value,
+        tags: $("aTags").value.split(",").map((s) => s.trim()).filter(Boolean),
+        type: isPureNote ? "note" : undefined,
+        autoOrganize: $("aAuto").checked,
+        saveSnapshot: isPureNote ? false : $("aSnap").checked,
+        fetchMetadata: !isPureNote,
+        source: data.source || "web",
+      },
+    });
+    upsertBookmarkInUi(res.bookmark, res.commit?.commitSha);
+    toast(`${res.updated ? "actualizado" : "guardado"} en ${res.bookmark?.collectionId || "unsorted"} (${res.commit.commitSha.slice(0, 7)})`);
+    closeModal();
+  });
 }
 
 function openNewColModal() {
@@ -820,18 +872,19 @@ function openNewColModal() {
     <div class="row" style="justify-content:flex-end"><button id="cSave" class="key key-accent" style="flex:0">crear</button></div>
   `);
   $("mX").onclick = closeModal;
-  $("cSave").onclick = async () => {
+  $("cSave").onclick = () => withButtonBusy($("cSave"), "creando…", async () => {
     const title = $("cTitle").value.trim();
     if (!title) return;
     const id = title.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-|-$/g, "");
     await api("/api/collections", {
       method: "POST",
+      label: "creando colección…",
       body: { id, title, icon: $("cIcon").value.trim().toUpperCase() || "ARC", pill: $("cPill").value, description: $("cDesc").value.trim() },
     });
     toast(`colección "${title}" creada`);
     closeModal();
     await syncState();
-  };
+  });
 }
 
 function openConfigModal() {
@@ -878,14 +931,14 @@ function openConfigModal() {
     </div>
   `);
   $("mX").onclick = closeModal;
-  $("cfgSave").onclick = async () => {
+  $("cfgSave").onclick = () => withButtonBusy($("cfgSave"), "guardando…", async () => {
     state.config.ui = { ...(state.config.ui || {}), theme: $("cfgTheme").value };
     state.config.extension = { ...(state.config.extension || {}), serverUrl: $("cfgDns").value.trim() };
-    await api("/api/config", { method: "PUT", body: state.config });
+    await api("/api/config", { method: "PUT", body: state.config, label: "guardando configuración…" });
     applyThemeAndUi();
     toast("configuración guardada en GitHub");
     closeModal();
-  };
+  });
   $("cfgTriage").onclick = async () => {
     $("cfgTriage").disabled = true;
     $("cfgTriageOut").textContent = "clasificando elementos sin ordenar con ONNX…";
@@ -1002,7 +1055,7 @@ function bindEvents() {
   });
   $("btnNewCol").onclick = openNewColModal;
   $("btnConfig").onclick = openConfigModal;
-  $("btnSync").onclick = () => syncState(true);
+  $("btnSync").onclick = () => withButtonBusy($("btnSync"), "sync…", () => syncState(true));
   $("btnApiKey").onclick = () => openApiKeyModal();
   $("modalBackdrop").onclick = (e) => { if (e.target === $("modalBackdrop")) closeModal(); };
 

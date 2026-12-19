@@ -203,13 +203,29 @@ public sealed class GitHubVaultStore : IDisposable
         return _repoMeta;
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (JsonObject Meta, DateTimeOffset At)> PrivateMetaCache = new();
+
     public async Task<JsonObject> EnsurePrivateAsync(CancellationToken ct = default)
     {
+        var cacheKey = $"{ApiBase}|{Owner}/{Repo}";
+        if (ApiBase.Equals("https://api.github.com", StringComparison.OrdinalIgnoreCase)
+            && PrivateMetaCache.TryGetValue(cacheKey, out var cached)
+            && (DateTimeOffset.UtcNow - cached.At) < TimeSpan.FromMinutes(5))
+        {
+            _repoMeta = cached.Meta;
+            var defBranch = _repoMeta["default_branch"]?.GetValue<string>();
+            if (!string.IsNullOrWhiteSpace(defBranch)) Branch = defBranch;
+            return cached.Meta;
+        }
+
         var meta = await GetRepoInfoAsync(refresh: true, ct);
         var isPrivate = meta["private"]?.GetValue<bool>() ?? false;
         if (RequirePrivate && !isPrivate)
             throw new PrivacyException(
                 $"El repositorio {FullName} es PÚBLICO. tsuyu exige un repositorio privado (`private: true`) para proteger tus marcadores y configuración.");
+
+        if (ApiBase.Equals("https://api.github.com", StringComparison.OrdinalIgnoreCase))
+            PrivateMetaCache[cacheKey] = (meta, DateTimeOffset.UtcNow);
         return meta;
     }
 
@@ -280,20 +296,24 @@ public sealed class GitHubVaultStore : IDisposable
         var headCommit = (await RequestAsync(HttpMethod.Get, $"/repos/{Owner}/{Repo}/git/commits/{headSha}", ct: ct))!.AsObject();
         var baseTreeSha = headCommit["tree"]!["sha"]!.GetValue<string>();
 
-        var treeEntries = new JsonArray();
         var touched = new List<string>();
+        var entryTasks = new List<Task<JsonObject>>();
         foreach (var (rawPath, content) in files)
         {
             var cleanPath = rawPath.TrimStart('/');
             touched.Add(cleanPath);
             if (content is null)
             {
-                treeEntries.Add(new JsonObject { ["path"] = cleanPath, ["mode"] = "100644", ["type"] = "blob", ["sha"] = null });
+                entryTasks.Add(Task.FromResult(new JsonObject { ["path"] = cleanPath, ["mode"] = "100644", ["type"] = "blob", ["sha"] = null }));
             }
             else
             {
-                var blob = (await RequestAsync(HttpMethod.Post, $"/repos/{Owner}/{Repo}/git/blobs", new { content, encoding = "utf-8" }, ct))!.AsObject();
-                treeEntries.Add(new JsonObject { ["path"] = cleanPath, ["mode"] = "100644", ["type"] = "blob", ["sha"] = blob["sha"]!.GetValue<string>() });
+                var c = content;
+                entryTasks.Add(Task.Run(async () =>
+                {
+                    var blob = (await RequestAsync(HttpMethod.Post, $"/repos/{Owner}/{Repo}/git/blobs", new { content = c, encoding = "utf-8" }, ct))!.AsObject();
+                    return new JsonObject { ["path"] = cleanPath, ["mode"] = "100644", ["type"] = "blob", ["sha"] = blob["sha"]!.GetValue<string>() };
+                }, ct));
             }
         }
 
@@ -304,10 +324,17 @@ public sealed class GitHubVaultStore : IDisposable
                 var cleanPath = rawPath.TrimStart('/');
                 touched.Add(cleanPath);
                 var b64 = Convert.ToBase64String(bytes);
-                var blob = (await RequestAsync(HttpMethod.Post, $"/repos/{Owner}/{Repo}/git/blobs", new { content = b64, encoding = "base64" }, ct))!.AsObject();
-                treeEntries.Add(new JsonObject { ["path"] = cleanPath, ["mode"] = "100644", ["type"] = "blob", ["sha"] = blob["sha"]!.GetValue<string>() });
+                entryTasks.Add(Task.Run(async () =>
+                {
+                    var blob = (await RequestAsync(HttpMethod.Post, $"/repos/{Owner}/{Repo}/git/blobs", new { content = b64, encoding = "base64" }, ct))!.AsObject();
+                    return new JsonObject { ["path"] = cleanPath, ["mode"] = "100644", ["type"] = "blob", ["sha"] = blob["sha"]!.GetValue<string>() };
+                }, ct));
             }
         }
+
+        var resolvedEntries = await Task.WhenAll(entryTasks);
+        var treeEntries = new JsonArray();
+        foreach (var entry in resolvedEntries) treeEntries.Add(entry);
 
         var newTree = (await RequestAsync(HttpMethod.Post, $"/repos/{Owner}/{Repo}/git/trees", new JsonObject
         {

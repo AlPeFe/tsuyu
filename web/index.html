@@ -11,11 +11,12 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/matrix-3x3.svg" />
   <link rel="apple-touch-icon" href="./icons/matrix-3x3.svg" />
-  <link rel="stylesheet" href="./tokens.css?v=4" />
-  <link rel="stylesheet" href="./styles.css?v=4" />
+  <link rel="stylesheet" href="./tokens.css?v=5" />
+  <link rel="stylesheet" href="./styles.css?v=5" />
 </head>
 <body>
   <div class="shell">
+    <div id="topProgress" class="top-progress" aria-hidden="true"></div>
     <!-- Keitai-style unified top status bar -->
     <header class="status-bar">
       <div class="brand-lockup">
@@ -26,6 +27,7 @@
       </div>
 
       <div class="status-meta">
+        <span id="busyBadge" class="busy-badge" hidden><span class="spinner"></span><span id="busyText">trabajando…</span></span>
         <span id="led" class="led"></span>
         <span id="repoHeader">conectando…</span>
         <span id="clockMadrid">--:--</span>
@@ -79,7 +81,7 @@
                 <button id="btnQuickSave" class="key key-accent key-sm" style="flex:0">guardar</button>
               </div>
               <div class="popover-foot">
-                <span>clasificación automática ONNX</span>
+                <span id="quickStatus">clasificación automática ONNX</span>
                 <button id="btnAddMore" class="link-btn" type="button">más opciones…</button>
               </div>
             </div>
@@ -146,7 +148,7 @@
 
   <div id="toast" class="toast"></div>
 
-  <script type="module" src="./js/app.js?v=4"></script>
+  <script type="module" src="./js/app.js?v=5"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {
