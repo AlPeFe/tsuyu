@@ -433,7 +433,7 @@ public static class WebServer
                 var hadExplicitCol = !string.IsNullOrWhiteSpace(reqCol) && !reqCol.Equals("unsorted", StringComparison.OrdinalIgnoreCase);
 
                 EnqueueBackground(
-                    string.IsNullOrEmpty(normUrl) ? "clasificando nota + sync GitHub" : "leyendo enlace + ONNX + sync GitHub",
+                    "guardando…",
                     async () =>
                     {
                         PageMetadata? bgMeta = null;
@@ -740,7 +740,7 @@ public static class WebServer
                 if (runAsync)
                 {
                     var snapshotBm = JsonSerializer.Deserialize<Bookmark>(JsonSerializer.Serialize(bm, JsonDefaults.Compact), JsonDefaults.Compact)!;
-                    EnqueueBackground("sincronizando cambios en GitHub", async () =>
+                    EnqueueBackground("guardando…", async () =>
                     {
                         using var bgStore = OpenStore();
                         var bgCommit = await bgStore.SaveBookmarksAsync([snapshotBm], message: $"bookmark: update {snapshotBm.Id}", ct: CancellationToken.None);
@@ -836,7 +836,7 @@ public static class WebServer
                         if (bookmarkCache.TryGetValue(id, out var cbm)) cbm.Trashed = true;
                     }
                     bool isPerm = permanent == true;
-                    EnqueueBackground(isPerm ? "borrando en GitHub" : "moviendo a papelera en GitHub", async () =>
+                    EnqueueBackground("eliminando…", async () =>
                     {
                         using var bgStore = OpenStore();
                         var bgCommit = await bgStore.DeleteBookmarkAsync(id, isPerm, CancellationToken.None);
@@ -1009,7 +1009,7 @@ public static class WebServer
                 }
                 if (runAsync)
                 {
-                    EnqueueBackground("sincronizando configuración en GitHub", async () =>
+                    EnqueueBackground("guardando…", async () =>
                     {
                         using var bgStore = OpenStore();
                         var bgCommit = await bgStore.SaveConfigAsync(merged, "chore(config): update via tsuyu API", CancellationToken.None);
@@ -1063,7 +1063,7 @@ public static class WebServer
                 if (runAsync)
                 {
                     var colsCopy = JsonSerializer.Deserialize<List<CollectionItem>>(JsonSerializer.Serialize(cols, JsonDefaults.Compact), JsonDefaults.Compact)!;
-                    EnqueueBackground($"guardando colección {col.Title} en GitHub", async () =>
+                    EnqueueBackground("guardando…", async () =>
                     {
                         using var bgStore = OpenStore();
                         var bgCommit = await bgStore.SaveCollectionsAsync(colsCopy, $"collection: create {col.Id}", CancellationToken.None);
@@ -1082,6 +1082,124 @@ public static class WebServer
                 var commit = await store.SaveCollectionsAsync(cols, $"collection: create {col.Id}", ct);
                 if (cachedState is not null) cachedState["headSha"] = commit.CommitSha;
                 return Results.Ok(new { collection = col, commit });
+            }
+            finally { vaultLock.Release(); }
+        }));
+
+        app.MapDelete("/api/collections/{id}", (string id, bool? async, CancellationToken ct) => HandleApiAsync(async () =>
+        {
+            await vaultLock.WaitAsync(ct);
+            try
+            {
+                var st = cachedState;
+                List<CollectionItem> cols;
+                if (st?["collections"] is JsonArray ca)
+                    cols = JsonSerializer.Deserialize<List<CollectionItem>>(ca.ToJsonString(), JsonDefaults.Indented) ?? [];
+                else
+                {
+                    using var loadStore = OpenStore();
+                    cols = await loadStore.GetCollectionsAsync(ct);
+                }
+
+                var removedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { id };
+                bool grew = true;
+                while (grew)
+                {
+                    grew = false;
+                    foreach (var c in cols)
+                    {
+                        if (!string.IsNullOrEmpty(c.ParentId) && removedIds.Contains(c.ParentId) && removedIds.Add(c.Id))
+                            grew = true;
+                    }
+                }
+
+                var remaining = cols.Where(c => !removedIds.Contains(c.Id)).ToList();
+                var affectedIds = new List<string>();
+                if (cachedState is not null)
+                {
+                    cachedState["collections"] = JsonSerializer.SerializeToNode(remaining, JsonDefaults.Indented);
+                    if (cachedState["items"] is JsonArray ia)
+                    {
+                        var entries = JsonSerializer.Deserialize<List<BookmarkIndexEntry>>(ia.ToJsonString(), JsonDefaults.Indented) ?? [];
+                        foreach (var e in entries)
+                        {
+                            if (removedIds.Contains(e.CollectionId))
+                            {
+                                e.CollectionId = "unsorted";
+                                affectedIds.Add(e.Id);
+                            }
+                        }
+                        cachedState["items"] = JsonSerializer.SerializeToNode(entries, JsonDefaults.Indented);
+                    }
+                    foreach (var aid in affectedIds)
+                    {
+                        if (bookmarkCache.TryGetValue(aid, out var cbm)) cbm.CollectionId = "unsorted";
+                    }
+                    cachedStateAt = DateTimeOffset.UtcNow;
+                }
+
+                if (async == true)
+                {
+                    var remainingCopy = JsonSerializer.Deserialize<List<CollectionItem>>(JsonSerializer.Serialize(remaining, JsonDefaults.Compact), JsonDefaults.Compact)!;
+                    EnqueueBackground("eliminando…", async () =>
+                    {
+                        using var bgStore = OpenStore();
+                        var commitCol = await bgStore.SaveCollectionsAsync(remainingCopy, $"collection: delete {id}", CancellationToken.None);
+                        string lastSha = commitCol.CommitSha;
+                        if (affectedIds.Count > 0)
+                        {
+                            var toSave = new List<Bookmark>();
+                            foreach (var aid in affectedIds)
+                            {
+                                var bm = bookmarkCache.TryGetValue(aid, out var memBm) ? memBm : await bgStore.GetBookmarkAsync(aid, CancellationToken.None);
+                                if (bm is not null)
+                                {
+                                    bm.CollectionId = "unsorted";
+                                    toSave.Add(bm);
+                                }
+                            }
+                            if (toSave.Count > 0)
+                            {
+                                var commitBm = await bgStore.SaveBookmarksAsync(toSave, message: $"collection: unassign from deleted {id}", ct: CancellationToken.None);
+                                lastSha = commitBm.CommitSha;
+                            }
+                        }
+                        await vaultLock.WaitAsync(CancellationToken.None);
+                        try
+                        {
+                            if (cachedState is not null) cachedState["headSha"] = lastSha;
+                        }
+                        finally { vaultLock.Release(); }
+                        BroadcastEvent(new { type = "state_updated", headSha = lastSha });
+                    });
+                    return Results.Ok(new { id, removed = removedIds.Count, reassigned = affectedIds.Count, queued = true });
+                }
+
+                using var store = OpenStore();
+                var commit = await store.SaveCollectionsAsync(remaining, $"collection: delete {id}", ct);
+                string finalSha = commit.CommitSha;
+                var idx = await store.GetIndexAsync(ct);
+                var toUpdate = new List<Bookmark>();
+                foreach (var entry in idx.Where(i => removedIds.Contains(i.CollectionId)))
+                {
+                    var bm = await store.GetBookmarkAsync(entry.Id, ct);
+                    if (bm is not null)
+                    {
+                        bm.CollectionId = "unsorted";
+                        toUpdate.Add(bm);
+                    }
+                }
+                if (toUpdate.Count > 0)
+                {
+                    var bmCommit = await store.SaveBookmarksAsync(toUpdate, message: $"collection: unassign from deleted {id}", ct: ct);
+                    finalSha = bmCommit.CommitSha;
+                    UpdateCachedItems(toUpdate, finalSha);
+                }
+                else if (cachedState is not null)
+                {
+                    cachedState["headSha"] = finalSha;
+                }
+                return Results.Ok(new { id, removed = removedIds.Count, reassigned = toUpdate.Count, headSha = finalSha });
             }
             finally { vaultLock.Release(); }
         }));
