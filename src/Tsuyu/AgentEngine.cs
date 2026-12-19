@@ -395,14 +395,144 @@ public static class AgentEngine
         return null;
     }
 
+    public static string? ResolveEncoderUrl(JsonObject? config, string? envOverride = null)
+    {
+        var envUrl = (envOverride ?? Environment.GetEnvironmentVariable("TSUYU_ENCODER_URL"))?.Trim();
+        if (!string.IsNullOrEmpty(envUrl)) return envUrl.TrimEnd('/');
+
+        var agentCfg = config?["agent"] as JsonObject;
+        var encCfg = agentCfg?["encoder"] as JsonObject;
+        if (encCfg is not null)
+        {
+            if (encCfg["enabled"]?.GetValue<bool>() == false) return null;
+            var url = encCfg["baseUrl"]?.GetValue<string>()?.Trim();
+            if (!string.IsNullOrEmpty(url)) return url.TrimEnd('/');
+        }
+
+        var llmCfg = agentCfg?["llm"] as JsonObject;
+        var provider = (Environment.GetEnvironmentVariable("TSUYU_LLM_PROVIDER")?.Trim()
+            ?? llmCfg?["provider"]?.GetValue<string>() ?? "").ToLowerInvariant();
+        if (provider == "encoder")
+        {
+            var url = (Environment.GetEnvironmentVariable("TSUYU_LLM_BASE_URL")?.Trim()
+                ?? llmCfg?["baseUrl"]?.GetValue<string>()?.Trim());
+            return string.IsNullOrEmpty(url) ? "http://tsuyu-encoder:8081" : url.TrimEnd('/');
+        }
+        return null;
+    }
+
+    public static OrganizeSuggestion? ParseEncoderResponse(
+        string? rawJson,
+        Bookmark bm,
+        OrganizeSuggestion heuristicFallback,
+        IReadOnlyList<CollectionItem> collections,
+        int maxTags = 5)
+    {
+        var node = ExtractJsonObject(rawJson);
+        if (node is null) return null;
+
+        var validCols = collections.Select(c => c.Id).Append("unsorted").ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var encCol = node["collectionId"]?.GetValue<string>()?.Trim();
+        bool hasRuleCollection = heuristicFallback.MatchedRules.Count > 0
+            && !string.Equals(heuristicFallback.CollectionId, "unsorted", StringComparison.OrdinalIgnoreCase);
+
+        var chosenCol = hasRuleCollection
+            ? heuristicFallback.CollectionId
+            : (!string.IsNullOrEmpty(encCol) && validCols.Contains(encCol) && !encCol.Equals("unsorted", StringComparison.OrdinalIgnoreCase)
+                ? encCol
+                : heuristicFallback.CollectionId);
+
+        var encTags = node["tags"] is JsonArray ta
+            ? ta.Select(x => x?.GetValue<string>() ?? "").Where(t => !string.IsNullOrWhiteSpace(t)).ToList()
+            : new List<string>();
+        var mergedTags = Models.NormalizeTags(bm.Tags.Concat(encTags).Concat(heuristicFallback.Tags))
+            .Take(Math.Max(maxTags, bm.Tags.Count))
+            .ToList();
+
+        var contentKind = node["contentKind"]?.GetValue<string>()?.Trim().ToLowerInvariant();
+        if (contentKind?.Length > 40) contentKind = contentKind[..40];
+
+        JsonObject? mergedExtracted = heuristicFallback.Extracted is not null
+            ? heuristicFallback.Extracted.DeepClone().AsObject()
+            : null;
+        if (node["extracted"] is JsonObject encExtracted)
+        {
+            mergedExtracted ??= new JsonObject();
+            foreach (var kv in encExtracted)
+            {
+                if (kv.Value is null) continue;
+                if (kv.Value is JsonValue jv && jv.TryGetValue<string>(out var sv) && string.IsNullOrWhiteSpace(sv)) continue;
+                if (kv.Value is JsonArray ja && ja.Count == 0) continue;
+                mergedExtracted[kv.Key] = kv.Value.DeepClone();
+            }
+            if (mergedExtracted.Count == 0) mergedExtracted = null;
+        }
+
+        return heuristicFallback with
+        {
+            CollectionId = chosenCol,
+            Tags = mergedTags,
+            Engine = "hybrid+encoder",
+            ContentKind = !string.IsNullOrWhiteSpace(contentKind) ? contentKind : heuristicFallback.ContentKind,
+            Extracted = mergedExtracted,
+        };
+    }
+
+    private static async Task<OrganizeSuggestion?> CallEncoderAsync(
+        string encoderBaseUrl,
+        Bookmark bm,
+        OrganizeSuggestion heuristicFallback,
+        IReadOnlyList<CollectionItem> collections,
+        IReadOnlyCollection<string> existingTags,
+        int maxTags,
+        CancellationToken ct)
+    {
+        var text = string.Join("\n", new[] { bm.Title, bm.Excerpt, bm.Note }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
+        if (string.IsNullOrWhiteSpace(text)) return null;
+
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{encoderBaseUrl.TrimEnd('/')}/analyze");
+            req.Content = new StringContent(JsonSerializer.Serialize(new
+            {
+                text,
+                collections = collections.Select(c => new { id = c.Id, title = c.Title, description = c.Description }),
+                existingTags = existingTags.Take(40),
+                maxTags,
+            }), Encoding.UTF8, "application/json");
+
+            using var resp = await http.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode) return null;
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            return ParseEncoderResponse(body, bm, heuristicFallback, collections, maxTags);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public static async Task<OrganizeSuggestion> OrganizeBookmarkAsync(
         Bookmark bm, IReadOnlyList<CollectionItem> collections, IReadOnlyCollection<string> existingTags, JsonObject config, CancellationToken ct = default)
     {
         var suggestion = HeuristicOrganize(bm, collections, existingTags, config);
         var mode = (config["agent"]?["mode"]?.GetValue<string>() ?? "hybrid").ToLowerInvariant();
+        var maxTags = config["agent"]?["maxSuggestedTags"]?.GetValue<int>() ?? 5;
+
+        if (mode is "encoder" or "hybrid" or "llm")
+        {
+            var encoderUrl = ResolveEncoderUrl(config);
+            if (!string.IsNullOrEmpty(encoderUrl))
+            {
+                var encOut = await CallEncoderAsync(encoderUrl, bm, suggestion, collections, existingTags, maxTags, ct);
+                if (encOut is not null)
+                    return encOut;
+            }
+        }
+
         if (mode is "llm" or "hybrid")
         {
-            var maxTags = config["agent"]?["maxSuggestedTags"]?.GetValue<int>() ?? 5;
             var prompt = JsonSerializer.Serialize(new
             {
                 task = "Classify this bookmark or note into one of the available collections (or 'unsorted'), suggest up to 5 concise lowercase tags, pick type (link|article|image|video|document|audio|note|file), pick contentKind (tutorial|herramienta|receta|articulo|video|referencia|nota|lugar), write a 1-sentence factual summary in Spanish, and extract concise structured facts into extracted (e.g. author, entities, tools, price, location, date; omit empty fields).",
