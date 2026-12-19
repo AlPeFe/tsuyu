@@ -199,9 +199,11 @@ public static class McpServer
 
                     bool snap = args["snapshot"]?.GetValue<bool>() ?? false;
                     var meta = string.IsNullOrEmpty(url)
-                        ? new PageMetadata()
+                        ? new PageMetadata { Source = "note" }
                         : await MetadataFetcher.FetchAsync(url, snap, ct);
                     var tags = args["tags"] is JsonArray ta ? ta.Select(x => x?.GetValue<string>() ?? "").ToList() : new List<string>();
+                    if (meta.SuggestedTags.Count > 0) tags.AddRange(meta.SuggestedTags);
+
                     var bm = Models.MakeBookmark(
                         url,
                         title: titleArg ?? meta.Title,
@@ -213,6 +215,7 @@ public static class McpServer
                         cover: meta.Cover,
                         favicon: meta.Favicon,
                         favorite: args["favorite"]?.GetValue<bool>() ?? false);
+                    if (!string.IsNullOrWhiteSpace(meta.Source)) bm.Source = meta.Source;
                     if (args["autoOrganize"]?.GetValue<bool>() ?? true)
                     {
                         var cfg = await st.GetConfigAsync(ct);

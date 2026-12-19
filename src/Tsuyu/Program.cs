@@ -181,20 +181,23 @@ public static class CliApp
                     using var store = OpenStore(p);
                     bool snap = p.HasFlag("snapshot");
                     var meta = (string.IsNullOrWhiteSpace(url) || p.HasFlag("no-fetch"))
-                        ? new PageMetadata()
+                        ? new PageMetadata { Source = string.IsNullOrWhiteSpace(url) ? "note" : "web" }
                         : await MetadataFetcher.FetchAsync(url, snap);
 
+                    var tags = Models.ParseTagsCsv(p.Opt("tags"));
+                    if (meta.SuggestedTags.Count > 0) tags.AddRange(meta.SuggestedTags);
                     var bm = Models.MakeBookmark(
                         url,
                         title: titleArg ?? meta.Title,
                         excerpt: p.Opt("excerpt") ?? meta.Excerpt,
                         note: noteArg,
                         collectionId: p.Opt("collection") ?? "unsorted",
-                        tags: Models.ParseTagsCsv(p.Opt("tags")),
+                        tags: tags,
                         type: p.Opt("type") ?? (isNoteCmd ? "note" : meta.Type),
                         cover: p.Opt("cover") ?? meta.Cover,
                         favicon: meta.Favicon,
                         favorite: p.HasFlag("favorite"));
+                    if (!string.IsNullOrWhiteSpace(meta.Source)) bm.Source = meta.Source;
 
                     if (p.HasFlag("auto-organize"))
                     {

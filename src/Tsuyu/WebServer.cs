@@ -199,6 +199,8 @@ public static class WebServer
                 var tags = body["tags"] is JsonArray ta
                     ? ta.Select(x => x?.GetValue<string>() ?? "").ToList()
                     : Models.ParseTagsCsv(body["tags"]?.GetValue<string>());
+                if (meta?.SuggestedTags is { Count: > 0 })
+                    tags.AddRange(meta.SuggestedTags);
 
                 var resolvedType = !string.IsNullOrWhiteSpace(rawType)
                     ? rawType
@@ -225,6 +227,8 @@ public static class WebServer
 
                 if (body["itemSource"]?.GetValue<string>() is string itemSrc && !string.IsNullOrWhiteSpace(itemSrc))
                     bm.Source = itemSrc.Trim().ToLowerInvariant();
+                else if (meta is not null && !string.IsNullOrWhiteSpace(meta.Source))
+                    bm.Source = meta.Source;
                 if (body["fileKind"]?.GetValue<string>() is string fk && !string.IsNullOrWhiteSpace(fk))
                     bm.FileKind = fk.Trim().ToLowerInvariant();
             }
@@ -508,8 +512,10 @@ public static class WebServer
         if (Directory.Exists(root))
         {
             var fp = new PhysicalFileProvider(Path.GetFullPath(root));
+            var contentTypes = new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider();
+            contentTypes.Mappings[".webmanifest"] = "application/manifest+json";
             app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = fp });
-            app.UseStaticFiles(new StaticFileOptions { FileProvider = fp });
+            app.UseStaticFiles(new StaticFileOptions { FileProvider = fp, ContentTypeProvider = contentTypes });
         }
 
         return app;

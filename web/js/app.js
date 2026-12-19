@@ -80,6 +80,10 @@ function applyThemeAndUi() {
   const theme = ui.theme === "dark" ? "dark" : "light";
   document.documentElement.dataset.theme = theme;
   document.documentElement.style.colorScheme = theme;
+  const themeColor = theme === "dark" ? "#141513" : "#d9dad3";
+  for (const m of document.querySelectorAll('meta[name="theme-color"]')) {
+    m.setAttribute("content", themeColor);
+  }
   $("btnTheme").textContent = theme === "dark" ? "dark" : "putty";
   $("sortSelect").value = ui.sortBy || "created_desc";
   for (const b of $("viewModes").querySelectorAll("button")) {
@@ -318,7 +322,7 @@ function renderGrid() {
             ${item.highlightCount ? `<span>hl:${item.highlightCount}</span>` : ""}
             ${item.hasSnapshot ? `<span>md</span>` : ""}
             <span>${esc((item.created || "").slice(0, 10))}</span>
-            <a href="${esc(item.url)}" target="_blank" rel="noopener" style="margin-left:auto" onclick="event.stopPropagation()">abrir ↗</a>
+            ${item.url ? `<a href="${esc(item.url)}" target="_blank" rel="noopener" style="margin-left:auto" onclick="event.stopPropagation()">abrir ↗</a>` : ""}
           </div>
         </div>
       </article>`;
@@ -500,28 +504,92 @@ function openApiKeyModal(notice = "") {
     setApiKey($("kVal").value);
     closeModal();
     await syncState();
+    flushPendingShare();
   };
 }
 
-function openAddModal() {
+function trimTrailingUrlPunct(raw) {
+  let s = raw.trim();
+  while (s.length > 0) {
+    const last = s[s.length - 1];
+    if (".,;:!?\"']}".includes(last)) {
+      s = s.slice(0, -1);
+      continue;
+    }
+    if (last === ")") {
+      const opens = (s.match(/\(/g) || []).length;
+      const closes = (s.match(/\)/g) || []).length;
+      if (closes > opens) {
+        s = s.slice(0, -1);
+        continue;
+      }
+    }
+    break;
+  }
+  return s;
+}
+
+function extractSharedPayload(search = window.location.search) {
+  const params = new URLSearchParams(search);
+  if (params.get("share") !== "1") return null;
+
+  const rawTitle = (params.get("title") || "").trim();
+  const rawText = (params.get("text") || "").trim();
+  const rawUrl = (params.get("url") || "").trim();
+
+  const urlRe = /https?:\/\/[^\s<>"]+/i;
+  let extractedUrl = "";
+  let remainingText = "";
+
+  const urlMatch = rawUrl.match(urlRe);
+  if (urlMatch) {
+    extractedUrl = trimTrailingUrlPunct(urlMatch[0]);
+    const leftoverUrlText = rawUrl.replace(urlMatch[0], " ").replace(/\s+/g, " ").trim();
+    remainingText = [rawText, leftoverUrlText].filter(Boolean).join("\n").trim();
+  } else if (rawText) {
+    const textMatch = rawText.match(urlRe);
+    if (textMatch) {
+      extractedUrl = trimTrailingUrlPunct(textMatch[0]);
+      const tail = textMatch[0].slice(extractedUrl.length);
+      const before = rawText.slice(0, textMatch.index);
+      const after = tail + rawText.slice(textMatch.index + textMatch[0].length);
+      remainingText = `${before} ${after}`.replace(/\s+/g, " ").trim();
+    } else {
+      remainingText = rawText;
+    }
+  }
+
+  return {
+    url: extractedUrl,
+    title: rawTitle,
+    excerpt: extractedUrl ? remainingText : "",
+    note: remainingText,
+    source: "mobile-share",
+    fromShare: true,
+  };
+}
+
+function openAddModal(prefill = null) {
+  const data = prefill && typeof prefill === "object" && !("target" in prefill) ? prefill : {};
+  const isShare = Boolean(data.fromShare);
   const colOpts = `<option value="unsorted">Sin ordenar</option>` +
     state.collections.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("");
   openModal(`
-    <div class="modal-hdr"><h2>guardar url</h2><button id="mX" class="key key-sm">x</button></div>
+    <div class="modal-hdr"><h2>${isShare ? "guardar compartido" : "guardar url o nota"}</h2><button id="mX" class="key key-sm">x</button></div>
     <div class="field">
-      <label>url</label>
-      <div class="row"><input id="aUrl" class="input" placeholder="https://…" autofocus /><button id="aFetch" class="key key-sm" style="flex:0">leer</button></div>
+      <label>url (opcional si guardas una nota rápida)</label>
+      <div class="row"><input id="aUrl" class="input" value="${esc(data.url || "")}" placeholder="https://… (o déjalo vacío para nota)" autofocus /><button id="aFetch" class="key key-sm" style="flex:0">leer</button></div>
     </div>
-    <div class="field"><label>título</label><input id="aTitle" class="input" /></div>
+    <div class="field"><label>título</label><input id="aTitle" class="input" value="${esc(data.title || "")}" placeholder="título o idea rápida…" /></div>
     <div class="row">
       <div class="field"><label>colección</label><select id="aCol" class="select">${colOpts}</select></div>
       <div class="field"><label>etiquetas</label><input id="aTags" class="input" placeholder="dotnet, mcp, docs" /></div>
     </div>
-    <div class="field"><label>extracto</label><textarea id="aExcerpt" class="textarea" style="min-height:54px"></textarea></div>
-    <div class="field"><label>nota markdown</label><textarea id="aNote" class="textarea" style="min-height:54px"></textarea></div>
+    <div class="field"><label>extracto</label><textarea id="aExcerpt" class="textarea" style="min-height:54px">${esc(data.excerpt || "")}</textarea></div>
+    <div class="field"><label>nota markdown</label><textarea id="aNote" class="textarea" style="min-height:54px">${esc(data.note || "")}</textarea></div>
     <div class="row">
       <label><input id="aAuto" type="checkbox" checked /> auto-organizar</label>
-      <label><input id="aSnap" type="checkbox" checked /> copia markdown</label>
+      <label><input id="aSnap" type="checkbox" ${data.url ? "checked" : ""} /> copia markdown</label>
     </div>
     <div class="row" style="justify-content:flex-end">
       <button id="aSave" class="key key-accent" style="flex:0">guardar en github</button>
@@ -529,28 +597,45 @@ function openAddModal() {
   `);
   $("mX").onclick = closeModal;
   $("aFetch").onclick = async () => {
-    const meta = await api("/api/fetch-metadata", { method: "POST", body: { url: $("aUrl").value, snapshot: false } });
-    if (!$("aTitle").value) $("aTitle").value = meta.title || "";
-    if (!$("aExcerpt").value) $("aExcerpt").value = meta.excerpt || "";
+    const url = $("aUrl").value.trim();
+    if (!url) { toast("introduce una url para leer metadatos"); return; }
+    try {
+      const meta = await api("/api/fetch-metadata", { method: "POST", body: { url, snapshot: false } });
+      if (!$("aTitle").value) $("aTitle").value = meta.title || "";
+      if (!$("aExcerpt").value) $("aExcerpt").value = meta.excerpt || "";
+      if (!$("aTags").value && Array.isArray(meta.suggestedTags) && meta.suggestedTags.length) {
+        $("aTags").value = meta.suggestedTags.join(", ");
+      }
+    } catch (err) {
+      toast(`error: ${err.message}`);
+    }
   };
   $("aSave").onclick = async () => {
     const url = $("aUrl").value.trim();
-    if (!url) return;
+    const title = $("aTitle").value.trim();
+    const excerpt = $("aExcerpt").value.trim();
+    const note = $("aNote").value.trim();
+    if (!url && !title && !note) {
+      toast("introduce una url, título o nota");
+      return;
+    }
+    const isPureNote = !url;
     $("aSave").disabled = true;
     try {
       const res = await api("/api/bookmarks", {
         method: "POST",
         body: {
           url,
-          title: $("aTitle").value.trim() || undefined,
-          excerpt: $("aExcerpt").value.trim() || undefined,
-          note: $("aNote").value.trim(),
+          title: title || undefined,
+          excerpt: excerpt || undefined,
+          note,
           collectionId: $("aCol").value,
           tags: $("aTags").value.split(",").map((s) => s.trim()).filter(Boolean),
+          type: isPureNote ? "note" : undefined,
           autoOrganize: $("aAuto").checked,
-          saveSnapshot: $("aSnap").checked,
-          fetchMetadata: true,
-          source: "web",
+          saveSnapshot: isPureNote ? false : $("aSnap").checked,
+          fetchMetadata: !isPureNote,
+          source: data.source || "web",
         },
       });
       toast(`guardado (${res.commit.commitSha.slice(0, 7)})`);
@@ -736,7 +821,7 @@ function bindEvents() {
   $("btnBulkTag").onclick = async () => { const raw = prompt("Etiquetas (coma):"); if (!raw) return; await api("/api/bookmarks/bulk", { method: "POST", body: { ids: [...state.bulkIds], action: "addTags", tags: raw.split(",").map((s) => s.trim()) } }); $("btnBulkCancel").click(); await syncState(); };
   $("btnBulkTrash").onclick = async () => { await api("/api/bookmarks/bulk", { method: "POST", body: { ids: [...state.bulkIds], action: "trash" } }); $("btnBulkCancel").click(); await syncState(); };
 
-  $("btnAdd").onclick = openAddModal;
+  $("btnAdd").onclick = () => openAddModal();
   $("btnNewCol").onclick = openNewColModal;
   $("btnConfig").onclick = openConfigModal;
   $("btnAgent").onclick = openAgentModal;
@@ -754,6 +839,19 @@ function bindEvents() {
   });
 }
 
+let pendingShare = extractSharedPayload();
+if (pendingShare) {
+  window.history.replaceState(null, "", window.location.pathname + window.location.hash);
+}
+
+function flushPendingShare() {
+  if (pendingShare && !$("modalBackdrop").classList.contains("open")) {
+    const payload = pendingShare;
+    pendingShare = null;
+    openAddModal(payload);
+  }
+}
+
 startClock();
 bindEvents();
-syncState();
+syncState().finally(flushPendingShare);
