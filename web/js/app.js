@@ -429,7 +429,7 @@ function renderThumbHtml(item) {
   const shortDom = (item.domain || "web").split(".")[0].slice(0, 8);
   const fallback = `<div class="bm-thumb-fallback">${item.favicon ? `<img src="${esc(item.favicon)}" alt="" onerror="this.remove()" />` : ""}<span>${esc(shortDom)}</span></div>`;
   if (!src) return `<div class="bm-thumb">${fallback}</div>`;
-  return `<div class="bm-thumb"><img class="bm-cover" src="${esc(src)}" alt="" loading="lazy" onerror="this.parentElement.innerHTML='${fallback.replace(/'/g, "\\'")}'" /></div>`;
+  return `<div class="bm-thumb">${fallback}<img class="bm-cover" src="${esc(src)}" alt="" loading="lazy" onerror="this.remove()" /></div>`;
 }
 
 function renderGrid() {
@@ -522,7 +522,10 @@ function renderInspector() {
         ${bm.source ? `<span class="pill">${esc(bm.source)}</span>` : ""}
       </div>
       <div style="display:flex;gap:6px">
-        ${bm.url ? `<button id="btnRecapture" class="key key-sm" title="Capturar mini vista previa">captura</button>` : ""}
+        ${bm.url ? `<button id="btnRecapture" class="key key-sm" title="Volver a capturar la imagen de portada">↺ portada</button>` : ""}
+        ${bm.trashed
+          ? `<button id="btnRestore" class="key key-sm" title="Restaurar">restaurar</button><button id="btnDelPerm" class="key key-sm key-danger" title="Borrar definitivamente">borrar</button>`
+          : `<button id="btnTrash" class="key key-sm key-danger" title="Mover a papelera">borrar</button>`}
         <button id="btnCloseInsp" class="key key-sm">x</button>
       </div>
     </div>
@@ -542,11 +545,6 @@ function renderInspector() {
       <button id="btnInspSave" class="key key-sm key-accent">guardar</button>
     </div>
     ${state.selectedSnapshot ? `<div class="field"><label>copia markdown</label><div class="snapshot-box">${esc(state.selectedSnapshot)}</div></div>` : ""}
-    <div class="row">
-      ${bm.trashed
-        ? `<button id="btnRestore" class="key key-sm">restaurar</button><button id="btnDelPerm" class="key key-sm key-danger">borrar definitivo</button>`
-        : `<button id="btnTrash" class="key key-sm key-danger">mover a papelera</button>`}
-    </div>
   `;
 
   $("btnCloseInsp").onclick = closeInspector;

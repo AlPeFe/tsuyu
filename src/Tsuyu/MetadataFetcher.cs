@@ -116,12 +116,12 @@ public static class MetadataFetcher
         }
         bool hasDefaultTitle = string.IsNullOrWhiteSpace(meta.Title) || meta.Title == meta.Domain || meta.Title == meta.Url;
         if (!string.IsNullOrEmpty(ogTitle) && (!preserveSocial || hasDefaultTitle))
-            meta.Title = Regex.Replace(ogTitle, @"\s+", " ");
+            meta.Title = Regex.Replace(Regex.Replace(ogTitle, "<[^>]+>", " "), @"\s+", " ").Trim();
 
         var desc = FindMeta("og:description", "twitter:description", "description");
         if (!string.IsNullOrEmpty(desc) && (!preserveSocial || string.IsNullOrWhiteSpace(meta.Excerpt)))
         {
-            desc = Regex.Replace(desc, @"\s+", " ");
+            desc = Regex.Replace(Regex.Replace(desc, "<[^>]+>", " "), @"\s+", " ").Trim();
             meta.Excerpt = desc.Length > 400 ? desc[..400] : desc;
         }
 
