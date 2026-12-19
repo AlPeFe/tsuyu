@@ -67,12 +67,16 @@
 
       <!-- Main Column -->
       <main class="main">
+        <div class="quick-add-bar">
+          <input id="quickInput" class="quick-input" type="text"
+                 placeholder="pega una url (web, instagram, tiktok, x, youtube) o escribe una nota y pulsa Enter… (n)" />
+          <button id="btnQuickSave" class="key key-accent">+ guardar</button>
+          <button id="btnAddMore" class="key" title="Guardar con más opciones (colección, etiquetas, extracto)">⋯</button>
+        </div>
+
         <div class="toolbar">
           <input id="searchInput" class="search-input" type="search"
-                 placeholder="buscar… #tag  type:video  domain:github.com  is:favorite  has:highlights  (/)" />
-          <button id="btnAgent" class="key">agente</button>
-          <button id="btnImportExport" class="key">imp/exp</button>
-          <button id="btnAdd" class="key key-accent">+ guardar url</button>
+                 placeholder="buscar… #tag  source:tiktok  type:note  domain:github.com  is:favorite  (/)" />
         </div>
 
         <div class="subbar">
