@@ -10,6 +10,7 @@ let busyCount = 0;
 let bgPending = 0;
 let bgLabel = "";
 let eventSource = null;
+let inspectorReqSeq = 0;
 const busyLabels = [];
 
 function renderBusyUi(lastOk = true) {
@@ -57,11 +58,21 @@ function connectEvents() {
           const data = await api("/api/state", { silent: true });
           applyStateData(data);
           try { localStorage.setItem(STATE_CACHE_KEY, JSON.stringify(data)); } catch {}
-          if (state.selected && msg.bookmarkId && state.selected.id === msg.bookmarkId) {
-            const fresh = await api(`/api/bookmarks/${encodeURIComponent(msg.bookmarkId)}?includeSnapshot=true`, { silent: true });
-            state.selected = fresh;
-            state.selectedSnapshot = fresh.snapshotMarkdown || null;
-            renderInspector();
+          const inspEl = $("inspector");
+          const isEditingInspector = inspEl && inspEl.contains(document.activeElement) &&
+            document.activeElement.matches("input, textarea, select");
+          if (state.selected && msg.bookmarkId && state.selected.id === msg.bookmarkId && !isEditingInspector) {
+            const exists = state.items.some((x) => x.id === msg.bookmarkId);
+            if (!exists) {
+              closeInspector();
+            } else {
+              const fresh = await api(`/api/bookmarks/${encodeURIComponent(msg.bookmarkId)}?includeSnapshot=true`, { silent: true });
+              if (state.selected?.id === msg.bookmarkId) {
+                state.selected = fresh;
+                state.selectedSnapshot = fresh.snapshotMarkdown || null;
+                renderInspector();
+              }
+            }
           }
         } else if (msg.type === "error") {
           toast(`error al guardar: ${msg.message || "inténtalo de nuevo"}`, 4500);
@@ -98,8 +109,6 @@ const state = {
   query: "",
   selected: null,
   selectedSnapshot: null,
-  bulkMode: false,
-  bulkIds: new Set(),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -387,18 +396,15 @@ function renderSidebar() {
   if ($("filtersSection")) $("filtersSection").hidden = visibleFilters.length === 0;
   $("filtersNav").innerHTML = visibleFilters
     .map(
-      (f) => `<button class="nav-btn" data-fq="${esc(f.query)}">
+      (f) => `<button class="nav-btn ${state.query.trim() === (f.query || "").trim() ? "active" : ""}" data-fq="${esc(f.query)}">
         <span class="pill">${esc(f.tag || "FLT")}</span>
         <span class="nav-label">${esc(f.name)}</span>
       </button>`
     )
     .join("");
 
-  const colOptionsHtml =
-    `<option value="unsorted">Sin colección</option>` +
-    state.collections.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("");
-  $("bulkCol").innerHTML = colOptionsHtml;
   if ($("quickCol")) {
+    $("quickCol").hidden = state.collections.length === 0;
     $("quickCol").innerHTML =
       `<option value="unsorted">Colección: Automática</option>` +
       state.collections.map((c) => `<option value="${esc(c.id)}">Colección: ${esc(c.title)}</option>`).join("");
@@ -439,9 +445,11 @@ function renderGrid() {
   const colMap = new Map(state.collections.map((c) => [c.id, c]));
 
   if (!list.length) {
-    const emptyMsg = state.activeView.startsWith("col:")
-      ? "Sin elementos en esta colección. Puedes mover elementos aquí desde el detalle o arrastrándolos a la colección."
-      : "Sin elementos en esta vista. Pulsa <strong>+ Añadir</strong> (o la tecla <strong>n</strong>) para guardar una URL o nota.";
+    const emptyMsg = state.activeView === "trash"
+      ? "La papelera está vacía."
+      : state.activeView.startsWith("col:")
+        ? "Sin elementos en esta colección. Puedes mover elementos aquí desde el detalle o arrastrándolos a la colección."
+        : "Sin elementos en esta vista. Pulsa <strong>+ Añadir</strong> (o la tecla <strong>n</strong>) para guardar una URL o nota.";
     $("bmGrid").innerHTML = `<div class="empty" style="grid-column:1/-1">${emptyMsg}</div>`;
     return;
   }
@@ -449,20 +457,18 @@ function renderGrid() {
   $("bmGrid").innerHTML = list
     .map((item) => {
       const col = colMap.get(item.collectionId);
-      const sel = state.bulkMode ? state.bulkIds.has(item.id) : state.selected?.id === item.id;
-      return `<article class="bm-card ${sel ? "selected" : ""}" data-id="${esc(item.id)}" draggable="true">
+      const sel = state.selected?.id === item.id;
+      return `<article class="bm-card ${sel ? "selected" : ""}" data-id="${esc(item.id)}" draggable="${item.trashed ? "false" : "true"}">
         ${renderThumbHtml(item)}
         <div class="bm-body">
           <div class="bm-title-row">
-            ${state.bulkMode ? `<input type="checkbox" ${state.bulkIds.has(item.id) ? "checked" : ""} />` : ""}
             ${item.favicon ? `<img class="bm-favicon" src="${esc(item.favicon)}" alt="" onerror="this.remove()" />` : ""}
             <div class="bm-title">${item.favorite ? "★ " : ""}${esc(item.title)}</div>
           </div>
           ${item.excerpt ? `<div class="bm-excerpt">${esc(item.excerpt)}</div>` : ""}
           <div class="bm-meta">
             ${col ? `<span class="pill pill-${esc(col.pill || "teal")}">${esc(col.icon || col.id)}</span>` : ""}
-            ${item.domain ? `<span>${esc(item.domain)}</span>` : ""}
-            ${item.hasSnapshot ? `<span>md</span>` : ""}
+            ${item.domain ? `<span class="bm-domain">${esc(item.domain)}</span>` : ""}
             <span>${esc((item.created || "").slice(0, 10))}</span>
             ${item.url ? `<a href="${esc(item.url)}" target="_blank" rel="noopener" style="margin-left:auto" onclick="event.stopPropagation()">abrir ↗</a>` : ""}
           </div>
@@ -473,28 +479,32 @@ function renderGrid() {
 }
 
 async function openInspector(id) {
+  const reqId = ++inspectorReqSeq;
   const preview = state.items.find((x) => x.id === id);
   $("workspace").classList.add("inspector-open");
   if (preview) {
     $("inspector").innerHTML = `
       <div class="modal-hdr"><h2>detalle</h2><button id="btnCloseInsp" class="key key-sm">x</button></div>
       <div style="display:flex;align-items:center;gap:8px;padding:12px 0;color:var(--muted);font-size:12px">
-        <span class="spinner"></span> cargando detalle de <strong>${esc(preview.title)}</strong>…
+        <span class="spinner"></span> cargando detalle…
       </div>`;
     $("btnCloseInsp").onclick = closeInspector;
   }
   try {
-    const bm = await api(`/api/bookmarks/${encodeURIComponent(id)}?includeSnapshot=true`, { label: "cargando detalle…" });
+    const bm = await api(`/api/bookmarks/${encodeURIComponent(id)}?includeSnapshot=true`, { label: "cargando…" });
+    if (reqId !== inspectorReqSeq) return;
+    if (preview && typeof preview.trashed === "boolean") bm.trashed = preview.trashed;
     state.selected = bm;
     state.selectedSnapshot = bm.snapshotMarkdown || null;
     renderInspector();
     renderGrid();
   } catch (err) {
-    toast(`error: ${err.message}`);
+    if (reqId === inspectorReqSeq) toast(`error: ${err.message}`);
   }
 }
 
 function closeInspector() {
+  inspectorReqSeq++;
   state.selected = null;
   state.selectedSnapshot = null;
   $("workspace").classList.remove("inspector-open");
@@ -509,42 +519,65 @@ function renderInspector() {
   const types = ["link", "article", "video", "image", "document", "audio", "note", "file"];
   const thumbSrc = thumbUrlFor(bm);
   const extractedEntries = bm.agent?.extracted && typeof bm.agent.extracted === "object"
-    ? Object.entries(bm.agent.extracted).filter(([, v]) => v !== null && v !== "" && (!Array.isArray(v) || v.length > 0))
+    ? Object.entries(bm.agent.extracted).filter(([k, v]) => k.toLowerCase() !== "hashtags" && v !== null && v !== "" && (!Array.isArray(v) || v.length > 0))
     : [];
   const extractedHtml = extractedEntries.length
     ? `<div class="field"><label>datos extraídos${bm.agent?.contentKind ? ` · ${esc(bm.agent.contentKind)}` : ""}</label><div class="extracted-box">${extractedEntries.map(([k, v]) => `<div class="extracted-row"><span class="extracted-key">${esc(k)}</span><span>${esc(Array.isArray(v) ? v.join(", ") : String(v))}</span></div>`).join("")}</div></div>`
     : "";
 
-  $("inspector").innerHTML = `
-    <div class="modal-hdr">
-      <div style="display:flex;align-items:center;gap:6px">
-        <h2>detalle</h2>
-        ${bm.source ? `<span class="pill">${esc(bm.source)}</span>` : ""}
-      </div>
-      <div style="display:flex;gap:6px">
-        ${bm.trashed
-          ? `<button id="btnRestore" class="key key-sm" title="Restaurar">restaurar</button><button id="btnDelPerm" class="key key-sm key-danger" title="Borrar definitivamente">borrar</button>`
-          : `<button id="btnTrash" class="key key-sm key-danger" title="Mover a papelera">borrar</button>`}
+  if (bm.trashed) {
+    $("inspector").innerHTML = `
+      <div class="modal-hdr">
+        <div style="display:flex;align-items:center;gap:6px;min-width:0">
+          <h2>detalle</h2>
+          ${bm.source ? `<span class="pill">${esc(bm.source)}</span>` : ""}
+        </div>
         <button id="btnCloseInsp" class="key key-sm">x</button>
       </div>
-    </div>
-    ${thumbSrc ? `<div class="insp-thumb-wrap"><img src="${esc(thumbSrc)}" alt="" onerror="this.parentElement.remove()" /></div>` : ""}
-    <div class="field"><label>título</label><input id="iTitle" class="input" value="${esc(bm.title)}" /></div>
-    <div class="field"><label>url</label><input id="iUrl" class="input" value="${esc(bm.url)}" /></div>
-    <div class="row">
-      <div class="field"><label>colección</label><select id="iCol" class="select">${colOpts}</select></div>
-      <div class="field"><label>tipo</label><select id="iType" class="select">${types.map((t) => `<option value="${t}" ${bm.type === t ? "selected" : ""}>${t}</option>`).join("")}</select></div>
-    </div>
-    ${extractedHtml}
-    <div class="field"><label>extracto</label><textarea id="iExcerpt" class="textarea" style="min-height:54px">${esc(bm.excerpt || "")}</textarea></div>
-    <div class="field"><label>nota markdown</label><textarea id="iNote" class="textarea">${esc(bm.note || "")}</textarea></div>
-    <label style="display:flex;align-items:center;gap:6px"><input id="iFav" type="checkbox" ${bm.favorite ? "checked" : ""} /> favorito</label>
-    <div class="row">
-      ${state.collections.length ? `<button id="btnInspAuto" class="key key-sm">auto-clasificar</button>` : ""}
-      <button id="btnInspSave" class="key key-sm key-accent">guardar</button>
-    </div>
-    ${state.selectedSnapshot ? `<div class="field"><label>copia markdown</label><div class="snapshot-box">${esc(state.selectedSnapshot)}</div></div>` : ""}
-  `;
+      <div class="trash-banner">
+        <div class="trash-banner-title">En la papelera</div>
+        <div class="trash-banner-actions">
+          <button id="btnRestore" class="key key-sm">restaurar</button>
+          <button id="btnDelPerm" class="key key-sm key-danger">borrar definitivo</button>
+        </div>
+      </div>
+      ${thumbSrc ? `<div class="insp-thumb-wrap"><img src="${esc(thumbSrc)}" alt="" onerror="this.parentElement.remove()" /></div>` : ""}
+      <div class="insp-readonly-title">${esc(bm.title || "Sin título")}</div>
+      ${bm.url ? `<div class="insp-readonly-url"><a href="${esc(bm.url)}" target="_blank" rel="noopener">${esc(bm.url)} ↗</a></div>` : ""}
+      ${bm.excerpt ? `<div class="field"><label>extracto</label><div class="insp-readonly-text">${esc(bm.excerpt)}</div></div>` : ""}
+      ${bm.note ? `<div class="field"><label>nota</label><div class="insp-readonly-text">${esc(bm.note)}</div></div>` : ""}
+      ${state.selectedSnapshot ? `<div class="field"><label>copia markdown</label><div class="snapshot-box">${esc(state.selectedSnapshot)}</div></div>` : ""}
+    `;
+  } else {
+    $("inspector").innerHTML = `
+      <div class="modal-hdr">
+        <div style="display:flex;align-items:center;gap:6px;min-width:0">
+          <h2>detalle</h2>
+          ${bm.source ? `<span class="pill">${esc(bm.source)}</span>` : ""}
+        </div>
+        <div style="display:flex;gap:6px;flex-shrink:0">
+          <button id="btnTrash" class="key key-sm key-danger" title="Mover a papelera">borrar</button>
+          <button id="btnCloseInsp" class="key key-sm">x</button>
+        </div>
+      </div>
+      ${thumbSrc ? `<div class="insp-thumb-wrap"><img src="${esc(thumbSrc)}" alt="" onerror="this.parentElement.remove()" /></div>` : ""}
+      <div class="field"><label>título</label><input id="iTitle" class="input" value="${esc(bm.title)}" /></div>
+      <div class="field"><label>url</label><input id="iUrl" class="input" value="${esc(bm.url)}" /></div>
+      <div class="row">
+        <div class="field"><label>colección</label><select id="iCol" class="select">${colOpts}</select></div>
+        <div class="field"><label>tipo</label><select id="iType" class="select">${types.map((t) => `<option value="${t}" ${bm.type === t ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+      </div>
+      ${extractedHtml}
+      <div class="field"><label>extracto</label><textarea id="iExcerpt" class="textarea" style="min-height:54px">${esc(bm.excerpt || "")}</textarea></div>
+      <div class="field"><label>nota markdown</label><textarea id="iNote" class="textarea">${esc(bm.note || "")}</textarea></div>
+      <label class="check-label"><input id="iFav" type="checkbox" ${bm.favorite ? "checked" : ""} /> favorito</label>
+      <div class="row">
+        ${state.collections.length ? `<button id="btnInspAuto" class="key key-sm">auto-clasificar</button>` : ""}
+        <button id="btnInspSave" class="key key-sm key-accent">guardar</button>
+      </div>
+      ${state.selectedSnapshot ? `<div class="field"><label>copia markdown</label><div class="snapshot-box">${esc(state.selectedSnapshot)}</div></div>` : ""}
+    `;
+  }
 
   $("btnCloseInsp").onclick = closeInspector;
 
@@ -567,7 +600,7 @@ function renderInspector() {
     toast(col ? `sugerido: ${col.title}` : "sin colección sugerida");
   });
 
-  $("btnInspSave").onclick = () => withButtonBusy($("btnInspSave"), "guardando…", async () => {
+  if ($("btnInspSave")) $("btnInspSave").onclick = () => withButtonBusy($("btnInspSave"), "guardando…", async () => {
     const payload = {
       title: $("iTitle").value,
       url: $("iUrl").value,
@@ -587,20 +620,23 @@ function renderInspector() {
 
   if ($("btnTrash")) $("btnTrash").onclick = () => withButtonBusy($("btnTrash"), "moviendo…", async () => {
     await api(`/api/bookmarks/${encodeURIComponent(bm.id)}?async=true`, { method: "DELETE", label: "eliminando…" });
+    state.items = state.items.map((x) => (x.id === bm.id ? { ...x, trashed: true } : x));
     closeInspector();
-    await syncState();
+    renderAll();
     toast("movido a papelera");
   });
   if ($("btnRestore")) $("btnRestore").onclick = () => withButtonBusy($("btnRestore"), "restaurando…", async () => {
     await api(`/api/bookmarks/${encodeURIComponent(bm.id)}`, { method: "PUT", body: { trashed: false, async: true }, label: "restaurando…" });
-    await syncState();
-    openInspector(bm.id);
+    state.items = state.items.map((x) => (x.id === bm.id ? { ...x, trashed: false } : x));
+    closeInspector();
+    renderAll();
     toast("restaurado");
   });
   if ($("btnDelPerm")) $("btnDelPerm").onclick = () => withButtonBusy($("btnDelPerm"), "borrando…", async () => {
     await api(`/api/bookmarks/${encodeURIComponent(bm.id)}?permanent=true&async=true`, { method: "DELETE", label: "borrando…" });
+    state.items = state.items.filter((x) => x.id !== bm.id);
     closeInspector();
-    await syncState();
+    renderAll();
     toast("borrado");
   });
 }
@@ -619,7 +655,7 @@ function openApiKeyModal(notice = "") {
     <div class="modal-hdr"><h2>clave api del servidor</h2><button id="mX" class="key key-sm">x</button></div>
     ${notice ? `<div style="font-size:12px;color:var(--danger)">${esc(notice)}</div>` : ""}
     <div class="field">
-      <label>TSUYU_API_KEY (si el contenedor Docker usa autenticación)</label>
+      <label>Clave API</label>
       <input id="kVal" class="input" type="password" value="${esc(getApiKey())}" placeholder="deja vacío si no hay clave configurada" />
     </div>
     <div class="row" style="justify-content:flex-end">
@@ -780,50 +816,54 @@ async function quickSaveFromBar() {
 function openAddModal(prefill = null) {
   const data = prefill && typeof prefill === "object" && !("target" in prefill) ? prefill : {};
   const isShare = Boolean(data.fromShare);
+  const isNoteMode = data.mode === "note";
+  const hasCols = state.collections.length > 0;
   const colOpts = `<option value="unsorted" selected>Automático</option>` +
     state.collections.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("");
   const hasAdvanced = Boolean(data.title || data.excerpt);
   openModal(`
-    <div class="modal-hdr"><h2>${isShare ? "guardar compartido" : "nuevo marcador o nota"}</h2><button id="mX" class="key key-sm">x</button></div>
-    <div class="field">
+    <div class="modal-hdr"><h2>${isShare ? "guardar compartido" : isNoteMode ? "nueva nota" : "nuevo marcador o nota"}</h2><button id="mX" class="key key-sm">x</button></div>
+    ${isNoteMode ? "" : `<div class="field">
       <label>url (déjalo vacío para guardar una nota)</label>
       <div class="row"><input id="aUrl" class="input" value="${esc(data.url || "")}" placeholder="https://…" autofocus /><button id="aFetch" class="key key-sm" style="flex:0">leer</button></div>
-    </div>
-    <div class="field"><label>nota / comentario rápido</label><textarea id="aNote" class="textarea" style="min-height:64px" placeholder="escribe una nota o contexto opcional…">${esc(data.note || "")}</textarea></div>
-    <div class="field"><label>colección</label><select id="aCol" class="select">${colOpts}</select></div>
-    <details class="details-box" ${hasAdvanced ? "open" : ""}>
+    </div>`}
+    ${isNoteMode ? `<div class="field"><label>título (opcional)</label><input id="aTitle" class="input" value="${esc(data.title || "")}" placeholder="título de la nota…" /></div>` : ""}
+    <div class="field"><label>${isNoteMode ? "nota" : "nota / comentario rápido"}</label><textarea id="aNote" class="textarea" style="min-height:${isNoteMode ? "110px" : "64px"}" placeholder="${isNoteMode ? "escribe tu nota…" : "escribe una nota o contexto opcional…"}" ${isNoteMode ? "autofocus" : ""}>${esc(data.note || "")}</textarea></div>
+    ${hasCols ? `<div class="field"><label>colección</label><select id="aCol" class="select">${colOpts}</select></div>` : ""}
+    ${isNoteMode ? "" : `<details class="details-box" ${hasAdvanced ? "open" : ""}>
       <summary>más opciones (título, extracto, copia markdown)</summary>
       <div class="field"><label>título</label><input id="aTitle" class="input" value="${esc(data.title || "")}" placeholder="se detecta automáticamente si lo dejas vacío" /></div>
       <div class="field" style="margin-top:8px"><label>extracto</label><textarea id="aExcerpt" class="textarea" style="min-height:48px">${esc(data.excerpt || "")}</textarea></div>
       <div class="row" style="margin-top:8px">
-        <label><input id="aAuto" type="checkbox" checked /> clasificar automáticamente</label>
-        <label><input id="aSnap" type="checkbox" ${data.url ? "checked" : ""} /> copia markdown</label>
+        ${hasCols ? `<label class="check-label"><input id="aAuto" type="checkbox" checked /> clasificar automáticamente</label>` : ""}
+        <label class="check-label"><input id="aSnap" type="checkbox" ${data.url ? "checked" : ""} /> copia markdown</label>
       </div>
-    </details>
+    </details>`}
     <div class="row" style="justify-content:flex-end">
       <button id="aSave" class="key key-accent" style="flex:0">guardar</button>
     </div>
   `);
   $("mX").onclick = closeModal;
-  $("aFetch").onclick = () => withButtonBusy($("aFetch"), "leyendo…", async () => {
+  if ($("aFetch")) $("aFetch").onclick = () => withButtonBusy($("aFetch"), "leyendo…", async () => {
     const url = $("aUrl").value.trim();
     if (!url) { toast("introduce una url para leer metadatos"); return; }
     const meta = await api("/api/fetch-metadata", { method: "POST", body: { url, snapshot: false }, label: "leyendo…" });
-    if (!$("aTitle").value) $("aTitle").value = meta.title || "";
-    if (!$("aExcerpt").value) $("aExcerpt").value = meta.excerpt || "";
+    if ($("aTitle") && !$("aTitle").value) $("aTitle").value = meta.title || "";
+    if ($("aExcerpt") && !$("aExcerpt").value) $("aExcerpt").value = meta.excerpt || "";
     toast("metadatos leídos");
   });
   $("aSave").onclick = () => withButtonBusy($("aSave"), "guardando…", async () => {
-    const url = $("aUrl").value.trim();
-    const title = $("aTitle").value.trim();
-    const excerpt = $("aExcerpt").value.trim();
-    const note = $("aNote").value.trim();
+    const url = ($("aUrl")?.value || "").trim();
+    const title = ($("aTitle")?.value || "").trim();
+    const excerpt = ($("aExcerpt")?.value || "").trim();
+    const note = ($("aNote")?.value || "").trim();
     if (!url && !title && !note) {
       toast("introduce una url o una nota");
       return;
     }
     const isPureNote = !url;
-    const chosenCol = $("aCol").value;
+    const chosenCol = $("aCol")?.value || "unsorted";
+    const autoCheck = $("aAuto") ? $("aAuto").checked : true;
     const res = await api("/api/bookmarks", {
       method: "POST",
       label: "guardando…",
@@ -834,8 +874,8 @@ function openAddModal(prefill = null) {
         note,
         collectionId: chosenCol,
         type: isPureNote ? "note" : undefined,
-        autoOrganize: chosenCol === "unsorted" && $("aAuto").checked,
-        saveSnapshot: isPureNote ? false : $("aSnap").checked,
+        autoOrganize: chosenCol === "unsorted" && autoCheck,
+        saveSnapshot: isPureNote ? false : Boolean($("aSnap")?.checked),
         fetchMetadata: !isPureNote,
         async: true,
         source: data.source || "web",
@@ -968,8 +1008,28 @@ async function moveBookmarkToCollection(bmId, targetColId) {
   }
 }
 
+function closeMobileSidebar() {
+  $("sidebar")?.classList.remove("mobile-open");
+  $("sidebarBackdrop")?.classList.remove("open");
+}
+
+function switchView(viewId) {
+  state.activeView = viewId;
+  closeMobileSidebar();
+  if (state.selected && !filterItems().some((x) => x.id === state.selected.id)) {
+    closeInspector();
+  }
+  renderAll();
+}
+
 function bindEvents() {
-  $("systemNav").onclick = (e) => { const b = e.target.closest("[data-view]"); if (b) { state.activeView = b.dataset.view; renderAll(); } };
+  if ($("btnMenu")) $("btnMenu").onclick = () => {
+    $("sidebar")?.classList.toggle("mobile-open");
+    $("sidebarBackdrop")?.classList.toggle("open");
+  };
+  if ($("sidebarBackdrop")) $("sidebarBackdrop").onclick = closeMobileSidebar;
+
+  $("systemNav").onclick = (e) => { const b = e.target.closest("[data-view]"); if (b) switchView(b.dataset.view); };
   $("collectionsNav").onclick = async (e) => {
     const delBtn = e.target.closest("[data-del-col]");
     if (delBtn) {
@@ -979,8 +1039,10 @@ function bindEvents() {
       if (!confirm(`¿Eliminar la colección "${colTitle}"? Los elementos seguirán en Todos.`)) return;
       try {
         await api(`/api/collections/${encodeURIComponent(colId)}?async=true`, { method: "DELETE", label: "eliminando…" });
+        state.collections = state.collections.filter((c) => c.id !== colId && c.parentId !== colId);
+        state.items = state.items.map((x) => (x.collectionId === colId ? { ...x, collectionId: "unsorted" } : x));
         if (state.activeView === `col:${colId}`) state.activeView = "all";
-        await syncState();
+        renderAll();
         toast(`colección "${colTitle}" eliminada`);
       } catch (err) {
         toast(`error: ${err.message}`);
@@ -988,10 +1050,19 @@ function bindEvents() {
       return;
     }
     const b = e.target.closest("[data-view]");
-    if (b) { state.activeView = b.dataset.view; renderAll(); }
+    if (b) switchView(b.dataset.view);
   };
-  $("filtersNav").onclick = (e) => { const b = e.target.closest("[data-fq]"); if (b) { state.query = b.dataset.fq; $("searchInput").value = state.query; state.activeView = "all"; renderAll(); } };
-  $("searchInput").oninput = (e) => { state.query = e.target.value; renderGrid(); };
+  $("filtersNav").onclick = (e) => {
+    const b = e.target.closest("[data-fq]");
+    if (!b) return;
+    const fq = b.dataset.fq;
+    state.query = state.query.trim() === fq.trim() ? "" : fq;
+    $("searchInput").value = state.query;
+    state.activeView = "all";
+    closeMobileSidebar();
+    renderAll();
+  };
+  $("searchInput").oninput = (e) => { state.query = e.target.value; renderSidebar(); renderGrid(); };
   $("sortSelect").onchange = (e) => saveUiPref({ sortBy: e.target.value });
   $("viewSelect").onchange = (e) => saveUiPref({ viewMode: e.target.value });
   $("btnTheme").onclick = () => saveUiPref({ theme: state.config.ui?.theme === "dark" ? "light" : "dark" });
@@ -999,7 +1070,7 @@ function bindEvents() {
   // Drag-and-drop bookmark cards onto collections in the sidebar to move between collections
   $("bmGrid").addEventListener("dragstart", (e) => {
     const card = e.target.closest(".bm-card");
-    if (!card) return;
+    if (!card || card.getAttribute("draggable") !== "true") return;
     e.dataTransfer.setData("text/plain", card.dataset.id || "");
     e.dataTransfer.effectAllowed = "move";
   });
@@ -1030,20 +1101,8 @@ function bindEvents() {
   $("bmGrid").onclick = (e) => {
     const card = e.target.closest(".bm-card");
     if (!card) return;
-    const id = card.dataset.id;
-    if (state.bulkMode) {
-      if (state.bulkIds.has(id)) state.bulkIds.delete(id); else state.bulkIds.add(id);
-      $("bulkCount").textContent = `${state.bulkIds.size} sel.`;
-      renderGrid();
-      return;
-    }
-    openInspector(id);
+    openInspector(card.dataset.id);
   };
-
-  if ($("btnBulkToggle")) $("btnBulkToggle").onclick = () => { state.bulkMode = !state.bulkMode; state.bulkIds.clear(); $("bulkBar").classList.toggle("visible", state.bulkMode); renderGrid(); };
-  $("btnBulkCancel").onclick = () => { state.bulkMode = false; state.bulkIds.clear(); $("bulkBar").classList.remove("visible"); renderGrid(); };
-  $("btnBulkMove").onclick = async () => { await api("/api/bookmarks/bulk", { method: "POST", body: { ids: [...state.bulkIds], action: "move", collectionId: $("bulkCol").value } }); $("btnBulkCancel").click(); await syncState(); };
-  $("btnBulkTrash").onclick = async () => { await api("/api/bookmarks/bulk", { method: "POST", body: { ids: [...state.bulkIds], action: "trash" } }); $("btnBulkCancel").click(); await syncState(); };
 
   $("btnAdd").onclick = (e) => { e.stopPropagation(); openQuickPopover(); };
   $("btnAddMenu").onclick = (e) => {
@@ -1058,7 +1117,7 @@ function bindEvents() {
     closePopovers();
     const mode = btn.dataset.addMode;
     if (mode === "url") openQuickPopover();
-    else if (mode === "note") openAddModal({ url: "", note: "" });
+    else if (mode === "note") openAddModal({ mode: "note", url: "", note: "" });
     else openAddModal();
   };
   $("btnQuickSave").onclick = quickSaveFromBar;

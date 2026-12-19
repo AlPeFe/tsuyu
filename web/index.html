@@ -20,6 +20,7 @@
     <!-- Keitai-style unified top status bar -->
     <header class="status-bar">
       <div class="brand-lockup">
+        <button id="btnMenu" class="key key-sm mobile-only" type="button" title="Menú" aria-label="Abrir menú">☰</button>
         <img src="./icons/matrix-3x3.svg" alt="tsuyu" />
         <span class="brand-name">tsuyu</span>
         <span class="pill pill-teal">ARC</span>
@@ -37,8 +38,9 @@
     </header>
 
     <div id="workspace" class="workspace">
+      <div id="sidebarBackdrop" class="sidebar-backdrop"></div>
       <!-- Left Sidebar -->
-      <aside class="sidebar">
+      <aside id="sidebar" class="sidebar">
         <div class="sidebar-scroll">
           <div id="systemNav"></div>
 
@@ -120,14 +122,6 @@
               </div>
             </div>
           </div>
-        </div>
-
-        <div id="bulkBar" class="bulk-bar">
-          <strong id="bulkCount">0</strong>
-          <select id="bulkCol" class="select" style="width:auto;padding:4px 8px;font-size:12px"></select>
-          <button id="btnBulkMove" class="key key-sm">mover</button>
-          <button id="btnBulkTrash" class="key key-sm key-danger">papelera</button>
-          <button id="btnBulkCancel" class="key key-sm" style="margin-left:auto">cerrar</button>
         </div>
 
         <section class="content-scroll">

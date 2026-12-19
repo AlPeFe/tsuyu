@@ -296,6 +296,17 @@ public static class WebServer
             {
                 bm = await store.GetBookmarkAsync(id, ct);
                 if (bm is null) return Results.NotFound(new { error = $"Bookmark no encontrado: {id}" });
+                if (cachedState?["items"] is JsonArray stateItems)
+                {
+                    var match = stateItems
+                        .OfType<JsonObject>()
+                        .FirstOrDefault(o => string.Equals(o["id"]?.GetValue<string>(), id, StringComparison.Ordinal));
+                    if (match is not null)
+                    {
+                        if (match["trashed"] is JsonValue tv) bm.Trashed = tv.GetValue<bool>();
+                        if (match["collectionId"]?.GetValue<string>() is string cid && !string.IsNullOrEmpty(cid)) bm.CollectionId = cid;
+                    }
+                }
                 bookmarkCache[id] = bm;
             }
             var node = JsonSerializer.SerializeToNode(bm, JsonDefaults.Indented)!.AsObject();
