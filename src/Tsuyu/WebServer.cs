@@ -123,6 +123,7 @@ public static class WebServer
                 configured,
                 repo = repoName,
                 authRequired = !string.IsNullOrWhiteSpace(apiKey),
+                encoderConfigured = !string.IsNullOrEmpty(AgentEngine.ResolveEncoderUrl(null)),
             });
         });
 
@@ -435,6 +436,18 @@ public static class WebServer
                 {
                     detectedFormat = "TsuyuJson";
                     bms = ParseJsonImport(content);
+                }
+            }
+
+            if (body["autoOrganize"]?.GetValue<bool>() == true && bms.Count > 0)
+            {
+                var cfg = await store.GetConfigAsync(ct);
+                var cols = await store.GetCollectionsAsync(ct);
+                var allTags = (await store.GetIndexAsync(ct)).SelectMany(i => i.Tags).Distinct().ToList();
+                foreach (var bm in bms)
+                {
+                    var sugg = await AgentEngine.OrganizeBookmarkAsync(bm, cols, allTags, cfg, ct);
+                    AgentEngine.ApplyOrganize(bm, sugg);
                 }
             }
 

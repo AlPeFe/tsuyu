@@ -12,8 +12,8 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/matrix-3x3.svg" />
   <link rel="apple-touch-icon" href="./icons/matrix-3x3.svg" />
-  <link rel="stylesheet" href="./tokens.css" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./tokens.css?v=3" />
+  <link rel="stylesheet" href="./styles.css?v=3" />
 </head>
 <body>
   <div class="shell">
@@ -69,31 +69,55 @@
       <main class="main">
         <div class="toolbar">
           <input id="searchInput" class="search-input" type="search"
-                 placeholder="buscar… #tag  type:video  domain:github.com  is:favorite  has:highlights  (/)" />
-          <button id="btnAgent" class="key">agente</button>
-          <button id="btnImportExport" class="key">imp/exp</button>
-          <button id="btnAdd" class="key key-accent">+ guardar url</button>
+                 placeholder="buscar… #tag  source:tiktok  type:note  domain:github.com  (/)" />
+          <div class="add-split" id="addSplit">
+            <button id="btnAdd" class="key key-accent add-split-main" title="Añadir enlace o nota (n)">+ Añadir</button>
+            <button id="btnAddMenu" class="key key-accent add-split-caret" title="Más formas de añadir">▾</button>
+            <div id="addPopover" class="popover" hidden>
+              <div class="popover-quick">
+                <input id="quickInput" class="input" type="text"
+                       placeholder="pega una url o escribe una nota y pulsa Enter…" />
+                <button id="btnQuickSave" class="key key-accent key-sm" style="flex:0">guardar</button>
+              </div>
+              <div class="popover-foot">
+                <span>clasificación automática ONNX</span>
+                <button id="btnAddMore" class="link-btn" type="button">más opciones…</button>
+              </div>
+            </div>
+            <div id="addMenu" class="popover popover-menu" hidden>
+              <button type="button" class="menu-item" data-add-mode="url">añadir enlace</button>
+              <button type="button" class="menu-item" data-add-mode="note">nueva nota</button>
+              <button type="button" class="menu-item" data-add-mode="full">formulario completo…</button>
+            </div>
+          </div>
         </div>
 
         <div class="subbar">
-          <div class="row" style="flex:0 1 auto">
+          <div class="subbar-left">
             <h1 id="viewTitle">TODOS</h1>
             <span id="viewCount" class="pill">0</span>
           </div>
-          <div class="row" style="flex:0 1 auto">
-            <button id="btnBulkToggle" class="key key-sm">seleccionar</button>
-            <select id="sortSelect" class="select" style="width:auto;padding:4px 8px;font-size:12px">
-              <option value="created_desc">recientes</option>
-              <option value="created_asc">antiguos</option>
+          <div class="subbar-controls">
+            <select id="sortSelect" class="ghost-select" title="Ordenar">
+              <option value="created_desc">por fecha ↓</option>
+              <option value="created_asc">por fecha ↑</option>
               <option value="title_asc">título a-z</option>
               <option value="title_desc">título z-a</option>
               <option value="domain_asc">dominio a-z</option>
             </select>
-            <div id="viewModes" class="segmented">
-              <button data-mode="cards">tarjetas</button>
-              <button data-mode="list">lista</button>
-              <button data-mode="headlines">titulares</button>
-              <button data-mode="moodboard">moodboard</button>
+            <select id="viewSelect" class="ghost-select" title="Vista">
+              <option value="list">lista</option>
+              <option value="cards">tarjetas</option>
+              <option value="headlines">titulares</option>
+              <option value="moodboard">moodboard</option>
+            </select>
+            <div class="export-wrap">
+              <button id="btnExportMenu" class="ghost-btn" title="Exportar">↓ exportar</button>
+              <div id="exportMenu" class="popover popover-menu" hidden>
+                <button type="button" class="menu-item" data-quick-exp="json">json</button>
+                <button type="button" class="menu-item" data-quick-exp="html">html</button>
+                <button type="button" class="menu-item" data-quick-exp="markdown">markdown</button>
+              </div>
             </div>
           </div>
         </div>
@@ -123,7 +147,7 @@
 
   <div id="toast" class="toast"></div>
 
-  <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/app.js?v=3"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {

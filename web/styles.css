@@ -292,6 +292,209 @@ a:hover {
   overflow: hidden;
 }
 
+.add-split {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0;
+  flex-shrink: 0;
+}
+
+.add-split-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  margin-right: 0;
+}
+
+.add-split-caret {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  margin-left: -1px;
+  padding-left: 7px;
+  padding-right: 7px;
+}
+
+.popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: min(440px, 88vw);
+  background: var(--surface);
+  border: 1px solid var(--bezel);
+  border-radius: var(--radius-md);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.popover[hidden] {
+  display: none;
+}
+
+.popover-quick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.popover-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent-ink, var(--ink));
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.popover-menu {
+  width: 190px;
+  padding: 4px;
+  gap: 2px;
+}
+
+.menu-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-xs);
+  padding: 7px 9px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.menu-item:hover {
+  background: var(--well);
+}
+
+.subbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.subbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ghost-select,
+.ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  padding: 2px 6px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  width: auto;
+}
+
+.ghost-select option {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.ghost-select:hover,
+.ghost-btn:hover {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--rule);
+}
+
+.export-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.config-section {
+  border-top: 1px solid var(--rule);
+  padding-top: 12px;
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.config-section h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.details-box {
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  background: var(--well);
+}
+
+.details-box summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+  user-select: none;
+}
+
+.details-box[open] summary {
+  margin-bottom: 10px;
+}
+
+.extracted-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--rule);
+  background: var(--well);
+  font-size: 12px;
+}
+
+.extracted-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.extracted-key {
+  color: var(--muted);
+  font-weight: 600;
+  min-width: 84px;
+  text-transform: lowercase;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
@@ -322,10 +525,10 @@ a:hover {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 16px;
+  padding: 6px 16px;
   border-bottom: 1px solid var(--rule);
   background: var(--well);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .subbar h1 {
