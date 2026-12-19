@@ -417,6 +417,48 @@ public static class Models
         };
     }
 
+    public static Bookmark FromImportedItem(
+        ImportedItem item,
+        IReadOnlyCollection<string>? knownCollectionIds = null)
+    {
+        string collectionId = "unsorted";
+        if (!string.IsNullOrWhiteSpace(item.CollectionHint))
+        {
+            var hintSlug = Regex.Replace(item.CollectionHint.Trim().ToLowerInvariant(), @"[^a-z0-9_-]+", "-").Trim('-');
+            if (knownCollectionIds is not null)
+            {
+                if (knownCollectionIds.Contains(item.CollectionHint.Trim(), StringComparer.OrdinalIgnoreCase))
+                    collectionId = item.CollectionHint.Trim();
+                else if (!string.IsNullOrEmpty(hintSlug) && knownCollectionIds.Contains(hintSlug, StringComparer.OrdinalIgnoreCase))
+                    collectionId = hintSlug;
+            }
+            else if (!string.IsNullOrEmpty(hintSlug) && hintSlug is "dev" or "ai" or "reading" or "design")
+            {
+                collectionId = hintSlug;
+            }
+        }
+
+        var tags = new List<string>(item.Tags);
+        if (!string.IsNullOrWhiteSpace(item.CollectionHint) && collectionId == "unsorted")
+            tags.Add(item.CollectionHint);
+
+        var bm = MakeBookmark(
+            item.Url,
+            title: item.Title,
+            excerpt: item.Excerpt,
+            note: item.Note,
+            collectionId: collectionId,
+            tags: tags,
+            type: item.Type,
+            created: item.CreatedIso);
+
+        if (!string.IsNullOrWhiteSpace(item.Source))
+            bm.Source = item.Source.Trim().ToLowerInvariant();
+        if (!string.IsNullOrWhiteSpace(item.FileKind))
+            bm.FileKind = item.FileKind.Trim().ToLowerInvariant();
+        return bm;
+    }
+
     public static BookmarkIndexEntry ToIndexEntry(Bookmark bm) => new()
     {
         Id = bm.Id,

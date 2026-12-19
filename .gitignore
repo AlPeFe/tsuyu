@@ -1,6 +1,8 @@
-# .NET build outputs
+# .NET & Rust build outputs
 bin/
 obj/
+encoder/target/
+models/
 *.user
 *.suo
 

@@ -106,37 +106,7 @@
   --radius-full: 9999px;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #141513;
-    --band-bg: #10110f;
-    --surface: #232521;
-    --note-bg: #26251d;
-    --tile-bg: #252723;
-    --key-shadow: #080907;
-    --ink: #f4f5f0;
-    --ink-soft: #d2d4cc;
-    --muted: #a6a99f;
-    --accent: #f2b8d8;
-    --led: #49d18e;
-    --danger: #f25f3a;
-
-    --grid-line: rgba(242, 243, 237, 0.07);
-    --well: rgba(38, 40, 36, 0.92);
-    --well-border: rgba(242, 243, 237, 0.14);
-    --well-outline: rgba(242, 243, 237, 0.22);
-    --bezel: rgba(242, 243, 237, 0.24);
-    --bezel-hi: rgba(255, 255, 255, 0.11);
-    --tile-border: rgba(242, 243, 237, 0.2);
-    --rule: rgba(242, 243, 237, 0.18);
-    --rule-strong: rgba(242, 243, 237, 0.34);
-    --hover: rgba(242, 243, 237, 0.08);
-
-    --pill-ink-bg: #e8e9e3;
-    --pill-ink-ink: #141513;
-  }
-}
-
+/* Dark mode only when explicitly selected via data-theme="dark" (light Putty is always default) */
 :root[data-theme="dark"] {
   --bg: #141513;
   --band-bg: #10110f;

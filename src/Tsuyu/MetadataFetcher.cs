@@ -16,6 +16,9 @@ public sealed class PageMetadata
     public string? SnapshotMarkdown { get; set; }
     public int? Status { get; set; }
     public string? FetchError { get; set; }
+    public string Source { get; set; } = "web";
+    public string? Author { get; set; }
+    public List<string> SuggestedTags { get; set; } = [];
 }
 
 public static class MetadataFetcher
@@ -34,6 +37,7 @@ public static class MetadataFetcher
     {
         var norm = Models.NormalizeUrl(url);
         var domain = Models.ExtractDomain(norm);
+        var socialPlatform = SocialExtractors.DetectSocialPlatform(norm);
         var meta = new PageMetadata
         {
             Url = norm,
@@ -41,7 +45,29 @@ public static class MetadataFetcher
             Title = string.IsNullOrEmpty(domain) ? norm : domain,
             Favicon = string.IsNullOrEmpty(domain) ? "" : $"https://www.google.com/s2/favicons?domain={domain}&sz=64",
             Type = Models.InferTypeFromUrl(norm),
+            Source = socialPlatform,
         };
+
+        SocialMetadata? social = null;
+        if (socialPlatform != "web")
+        {
+            social = await SocialExtractors.TryExtractAsync(norm, includeSnapshot, ct);
+            if (social is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(social.Title)) meta.Title = social.Title;
+                if (!string.IsNullOrWhiteSpace(social.Excerpt)) meta.Excerpt = social.Excerpt;
+                if (!string.IsNullOrWhiteSpace(social.Cover)) meta.Cover = social.Cover;
+                if (!string.IsNullOrWhiteSpace(social.Type)) meta.Type = social.Type;
+                if (!string.IsNullOrWhiteSpace(social.Author)) meta.Author = social.Author;
+                if (social.SuggestedTags.Count > 0) meta.SuggestedTags = [.. social.SuggestedTags];
+                if (!string.IsNullOrWhiteSpace(social.SnapshotMarkdown)) meta.SnapshotMarkdown = social.SnapshotMarkdown;
+
+                bool hasRichSocial = !string.IsNullOrWhiteSpace(social.Title) &&
+                                     (!string.IsNullOrWhiteSpace(social.Excerpt) || !string.IsNullOrWhiteSpace(social.Cover));
+                if (hasRichSocial && (!includeSnapshot || !string.IsNullOrWhiteSpace(social.SnapshotMarkdown)))
+                    return meta;
+            }
+        }
 
         try
         {
@@ -57,14 +83,14 @@ public static class MetadataFetcher
             while (total < buf.Length && (read = await stream.ReadAsync(buf.AsMemory(total, buf.Length - total), ct)) > 0)
                 total += read;
 
-            ParseHtml(Encoding.UTF8.GetString(buf, 0, total), norm, meta, includeSnapshot);
+            ParseHtml(Encoding.UTF8.GetString(buf, 0, total), norm, meta, includeSnapshot, preserveSocial: social is not null);
         }
         catch (Exception ex) { meta.FetchError = ex.Message; }
 
         return meta;
     }
 
-    private static void ParseHtml(string html, string baseUrl, PageMetadata meta, bool includeSnapshot)
+    private static void ParseHtml(string html, string baseUrl, PageMetadata meta, bool includeSnapshot, bool preserveSocial = false)
     {
         string FindMeta(params string[] keys)
         {
@@ -88,10 +114,12 @@ public static class MetadataFetcher
             var tm = Regex.Match(html, @"<title[^>]*>(.*?)</title>", RegexOptions.IgnoreCase | RegexOptions.Singleline);
             if (tm.Success) ogTitle = WebUtility.HtmlDecode(tm.Groups[1].Value).Trim();
         }
-        if (!string.IsNullOrEmpty(ogTitle)) meta.Title = Regex.Replace(ogTitle, @"\s+", " ");
+        bool hasDefaultTitle = string.IsNullOrWhiteSpace(meta.Title) || meta.Title == meta.Domain || meta.Title == meta.Url;
+        if (!string.IsNullOrEmpty(ogTitle) && (!preserveSocial || hasDefaultTitle))
+            meta.Title = Regex.Replace(ogTitle, @"\s+", " ");
 
         var desc = FindMeta("og:description", "twitter:description", "description");
-        if (!string.IsNullOrEmpty(desc))
+        if (!string.IsNullOrEmpty(desc) && (!preserveSocial || string.IsNullOrWhiteSpace(meta.Excerpt)))
         {
             desc = Regex.Replace(desc, @"\s+", " ");
             meta.Excerpt = desc.Length > 400 ? desc[..400] : desc;
@@ -104,16 +132,17 @@ public static class MetadataFetcher
             var yt = Regex.Match(baseUrl, @"(?:youtube\.com/watch\?.*?v=|youtu\.be/|youtube\.com/shorts/)([a-zA-Z0-9_-]{11})", RegexOptions.IgnoreCase);
             if (yt.Success) cover = $"https://i.ytimg.com/vi/{yt.Groups[1].Value}/hqdefault.jpg";
         }
-        if (!string.IsNullOrEmpty(cover) && Uri.TryCreate(new Uri(baseUrl), cover, out var coverUri))
+        if (!string.IsNullOrEmpty(cover) && (!preserveSocial || string.IsNullOrWhiteSpace(meta.Cover)) && Uri.TryCreate(new Uri(baseUrl), cover, out var coverUri))
             meta.Cover = coverUri.ToString();
 
         var iconMatch = Regex.Match(html, @"<link[^>]+rel\s*=\s*[""'][^""']*icon[^""']*[""'][^>]+href\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase);
         if (iconMatch.Success && Uri.TryCreate(new Uri(baseUrl), iconMatch.Groups[1].Value, out var iconUri))
             meta.Favicon = iconUri.ToString();
 
-        meta.Type = Models.InferTypeFromUrl(baseUrl, FindMeta("og:type"));
+        if (!preserveSocial || meta.Type == "link")
+            meta.Type = Models.InferTypeFromUrl(baseUrl, FindMeta("og:type"));
 
-        if (includeSnapshot)
+        if (includeSnapshot && (!preserveSocial || string.IsNullOrWhiteSpace(meta.SnapshotMarkdown)))
         {
             var cleaned = Regex.Replace(html, @"<(script|style|noscript|svg|nav|footer)[^>]*>.*?</\1>", " ", RegexOptions.IgnoreCase | RegexOptions.Singleline);
             var blocks = new List<string>();

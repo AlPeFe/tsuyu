@@ -1,0 +1,28 @@
+{
+  "name": "tsuyu",
+  "short_name": "tsuyu",
+  "description": "Archivo personal de marcadores, lecturas y notas respaldado en GitHub.",
+  "lang": "es",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#d9dad3",
+  "theme_color": "#d9dad3",
+  "icons": [
+    {
+      "src": "/icons/matrix-3x3.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "share_target": {
+    "action": "/?share=1",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  }
+}

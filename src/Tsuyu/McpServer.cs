@@ -30,7 +30,7 @@ public static class McpServer
           },
           {
             "name": "tsuyu_add",
-            "description": "Save a URL bookmark or pure note (empty url) to the private GitHub repository, with optional metadata fetch, Markdown snapshot, and agentic auto-organization.",
+            "description": "Save a URL bookmark (web, Instagram, TikTok, X, YouTube) or a pure note (empty url) to the private GitHub repository, with optional metadata fetch, Markdown snapshot, and agentic auto-organization.",
             "inputSchema": {
               "type": "object",
               "properties": {
@@ -163,6 +163,33 @@ public static class McpServer
                 "value": {}
               }
             }
+          },
+          {
+            "name": "tsuyu_classify_files",
+            "description": "Classify local files or plan/apply directory organization by file typology using google/magika (with magic-byte fallback). Dry-run by default.",
+            "inputSchema": {
+              "type": "object",
+              "required": ["path"],
+              "properties": {
+                "path": { "type": "string" },
+                "recursive": { "type": "boolean", "default": false },
+                "apply": { "type": "boolean", "default": false },
+                "overwrite": { "type": "boolean", "default": false }
+              }
+            }
+          },
+          {
+            "name": "tsuyu_import",
+            "description": "Import bookmarks or notes from a file (Netscape HTML, Instagram/TikTok/X/Tsuyu JSON, Markdown, Raindrop CSV) or a local directory.",
+            "inputSchema": {
+              "type": "object",
+              "required": ["path"],
+              "properties": {
+                "path": { "type": "string" },
+                "recursive": { "type": "boolean", "default": true },
+                "dryRun": { "type": "boolean", "default": false }
+              }
+            }
           }
         ]
         """)!.AsArray();
@@ -170,6 +197,28 @@ public static class McpServer
     public static async Task<JsonNode?> DispatchToolAsync(
         string name, JsonObject args, GitHubVaultStore? store = null, CancellationToken ct = default)
     {
+        if (name == "tsuyu_classify_files")
+        {
+            var path = args["path"]?.GetValue<string>() ?? throw new ArgumentException("Missing path");
+            if (File.Exists(path))
+            {
+                var single = await FileClassifier.ClassifyAsync(path, ct);
+                return JsonSerializer.SerializeToNode(single, JsonDefaults.Indented);
+            }
+            if (Directory.Exists(path))
+            {
+                bool recursive = args["recursive"]?.GetValue<bool>() ?? false;
+                var plan = FileClassifier.OrganizeDirectoryPlan(path, recursive);
+                if (args["apply"]?.GetValue<bool>() == true)
+                {
+                    var applied = FileClassifier.ApplyDirectoryOrganization(plan, args["overwrite"]?.GetValue<bool>() ?? false);
+                    return JsonSerializer.SerializeToNode(applied, JsonDefaults.Indented);
+                }
+                return JsonSerializer.SerializeToNode(plan, JsonDefaults.Indented);
+            }
+            throw new TsuyuException($"Path not found: {path}");
+        }
+
         bool ownsStore = store is null;
         var st = store ?? GitHubVaultStore.FromEnvironment();
         try
@@ -199,9 +248,11 @@ public static class McpServer
 
                     bool snap = args["snapshot"]?.GetValue<bool>() ?? false;
                     var meta = string.IsNullOrEmpty(url)
-                        ? new PageMetadata()
+                        ? new PageMetadata { Source = "note" }
                         : await MetadataFetcher.FetchAsync(url, snap, ct);
                     var tags = args["tags"] is JsonArray ta ? ta.Select(x => x?.GetValue<string>() ?? "").ToList() : new List<string>();
+                    if (meta.SuggestedTags.Count > 0) tags.AddRange(meta.SuggestedTags);
+
                     var bm = Models.MakeBookmark(
                         url,
                         title: titleArg ?? meta.Title,
@@ -213,6 +264,8 @@ public static class McpServer
                         cover: meta.Cover,
                         favicon: meta.Favicon,
                         favorite: args["favorite"]?.GetValue<bool>() ?? false);
+                    if (!string.IsNullOrWhiteSpace(meta.Source)) bm.Source = meta.Source;
+
                     if (args["autoOrganize"]?.GetValue<bool>() ?? true)
                     {
                         var cfg = await st.GetConfigAsync(ct);
@@ -341,6 +394,63 @@ public static class McpServer
                         };
                     }
                     return Models.GetNested(cfg, key)?.DeepClone();
+                }
+
+                case "tsuyu_import":
+                {
+                    var path = args["path"]?.GetValue<string>() ?? throw new ArgumentException("Missing path");
+                    bool dryRun = args["dryRun"]?.GetValue<bool>() ?? false;
+                    var knownCols = (await st.GetCollectionsAsync(ct)).Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                    List<Bookmark> bms;
+                    string fmtLabel;
+                    if (Directory.Exists(path))
+                    {
+                        fmtLabel = "Directory";
+                        var items = await UniversalImporter.ImportFromDirectoryAsync(path, args["recursive"]?.GetValue<bool>() ?? true, ct);
+                        bms = items.Select(i => Models.FromImportedItem(i, knownCols)).ToList();
+                    }
+                    else if (File.Exists(path))
+                    {
+                        var content = await File.ReadAllTextAsync(path, ct);
+                        if (Path.GetExtension(path).Equals(".csv", StringComparison.OrdinalIgnoreCase))
+                        {
+                            fmtLabel = "RaindropCsv";
+                            bms = Models.ParseRaindropCsv(content);
+                        }
+                        else
+                        {
+                            var fmt = UniversalImporter.DetectFormat(Path.GetFileName(path), content);
+                            fmtLabel = fmt.ToString();
+                            var items = UniversalImporter.ParseAuto(Path.GetFileName(path), content);
+                            bms = items.Select(i => Models.FromImportedItem(i, knownCols)).ToList();
+                        }
+                    }
+                    else
+                    {
+                        throw new TsuyuException($"Path not found: {path}");
+                    }
+
+                    if (dryRun)
+                    {
+                        return new JsonObject
+                        {
+                            ["format"] = fmtLabel,
+                            ["count"] = bms.Count,
+                            ["dryRun"] = true,
+                            ["preview"] = JsonSerializer.SerializeToNode(bms.Take(25).ToList(), JsonDefaults.Indented),
+                        };
+                    }
+
+                    var commit = bms.Count > 0
+                        ? await st.SaveBookmarksAsync(bms, message: $"mcp(import:{fmtLabel}): {bms.Count} items", ct: ct)
+                        : null;
+                    return new JsonObject
+                    {
+                        ["imported"] = bms.Count,
+                        ["format"] = fmtLabel,
+                        ["commit"] = commit is null ? null : JsonSerializer.SerializeToNode(commit, JsonDefaults.Indented),
+                    };
                 }
 
                 default:
