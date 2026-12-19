@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using Microsoft.Extensions.FileProviders;
 
@@ -90,6 +91,7 @@ public static class WebServer
                     : ctx.Request.Headers["X-Tsuyu-Key"].ToString().Trim();
                 if (string.IsNullOrEmpty(provided) &&
                     (ctx.Request.Path.StartsWithSegments("/api/thumbnails") ||
+                     ctx.Request.Path.StartsWithSegments("/api/attachments") ||
                      ctx.Request.Path.StartsWithSegments("/api/events")))
                     provided = ctx.Request.Query["key"].ToString().Trim();
 
@@ -122,7 +124,37 @@ public static class WebServer
         var bookmarkCache = new ConcurrentDictionary<string, Bookmark>(StringComparer.Ordinal);
         var snapshotCache = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
         var thumbnailCache = new ConcurrentDictionary<string, (byte[] Bytes, string Mime)>(StringComparer.Ordinal);
+        var attachmentCache = new ConcurrentDictionary<string, (byte[] Bytes, string Mime)>(StringComparer.Ordinal);
         var cacheTtl = TimeSpan.FromMinutes(5);
+
+        static string? ExtractFirstNoteImageUrl(string? note)
+        {
+            if (string.IsNullOrWhiteSpace(note)) return null;
+            var m = Regex.Match(note, @"!\[[^\]]*\]\((/api/attachments/[A-Za-z0-9_.\-]+)\)");
+            return m.Success ? m.Groups[1].Value : null;
+        }
+
+        static string GuessMimeFromExt(string ext) => ext.ToLowerInvariant() switch
+        {
+            "png" => "image/png",
+            "jpg" or "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "svg" => "image/svg+xml",
+            "avif" => "image/avif",
+            "pdf" => "application/pdf",
+            "txt" => "text/plain; charset=utf-8",
+            "md" => "text/markdown; charset=utf-8",
+            "json" => "application/json",
+            "csv" => "text/csv; charset=utf-8",
+            "mp4" => "video/mp4",
+            "webm" => "video/webm",
+            "mp3" => "audio/mpeg",
+            "ogg" => "audio/ogg",
+            "wav" => "audio/wav",
+            "zip" => "application/zip",
+            _ => "application/octet-stream",
+        };
 
         var sseClients = new ConcurrentDictionary<Guid, Channel<string>>();
         int pendingJobs = 0;
@@ -421,6 +453,8 @@ public static class WebServer
 
                         if (!string.IsNullOrWhiteSpace(itemSrcOverride)) bm.Source = itemSrcOverride.Trim().ToLowerInvariant();
                         if (!string.IsNullOrWhiteSpace(fileKindOverride)) bm.FileKind = fileKindOverride.Trim().ToLowerInvariant();
+                        if (string.IsNullOrWhiteSpace(bm.Cover) && ExtractFirstNoteImageUrl(bm.Note) is string noteImg)
+                            bm.Cover = noteImg;
                     }
 
                     if (!string.IsNullOrWhiteSpace(hlText))
@@ -590,7 +624,16 @@ public static class WebServer
                 bm = await store.GetBookmarkAsync(existingEntry.Id, ct) ?? Models.MakeBookmark(normUrl);
                 if (!string.IsNullOrWhiteSpace(rawTitle)) bm.Title = rawTitle;
                 if (body["excerpt"]?.GetValue<string>() is string ex) bm.Excerpt = ex.Trim();
-                if (body["note"]?.GetValue<string>() is string n) bm.Note = n.Trim();
+                if (body["note"]?.GetValue<string>() is string n)
+                {
+                    bm.Note = n.Trim();
+                    if (string.IsNullOrEmpty(bm.Url))
+                    {
+                        var noteImg = ExtractFirstNoteImageUrl(bm.Note);
+                        if (!string.IsNullOrEmpty(noteImg)) bm.Cover = noteImg;
+                        else if (bm.Cover.StartsWith("/api/attachments/", StringComparison.Ordinal)) bm.Cover = "";
+                    }
+                }
                 if (body["collectionId"]?.GetValue<string>() is string col && !string.IsNullOrWhiteSpace(col)) bm.CollectionId = col.Trim();
                 if (body["tags"] is JsonArray ta) bm.Tags = Models.NormalizeTags(ta.Select(x => x?.GetValue<string>() ?? ""));
                 if (body["cover"]?.GetValue<string>() is string cov && !string.IsNullOrWhiteSpace(cov)) bm.Cover = cov.Trim();
@@ -734,7 +777,16 @@ public static class WebServer
                     bm.Source = Models.InferSourceFromUrl(bm.Url, bm.Type);
                 }
                 if (body["excerpt"]?.GetValue<string>() is string ex) bm.Excerpt = ex.Trim();
-                if (body["note"]?.GetValue<string>() is string n) bm.Note = n.Trim();
+                if (body["note"]?.GetValue<string>() is string n)
+                {
+                    bm.Note = n.Trim();
+                    if (string.IsNullOrEmpty(bm.Url))
+                    {
+                        var noteImg = ExtractFirstNoteImageUrl(bm.Note);
+                        if (!string.IsNullOrEmpty(noteImg)) bm.Cover = noteImg;
+                        else if (bm.Cover.StartsWith("/api/attachments/", StringComparison.Ordinal)) bm.Cover = "";
+                    }
+                }
                 if (body["collectionId"]?.GetValue<string>() is string c) bm.CollectionId = c.Trim();
                 if (body["type"]?.GetValue<string>() is string ty) bm.Type = ty.Trim();
                 if (body["source"]?.GetValue<string>() is string src && !string.IsNullOrWhiteSpace(src)) bm.Source = src.Trim().ToLowerInvariant();
@@ -804,6 +856,118 @@ public static class WebServer
                 }
             }
             return Results.NotFound(new { error = "Thumbnail no encontrado" });
+        }));
+
+        // ---- Note Attachments (pasted images & files stored in private GitHub vault) ----
+        app.MapPost("/api/attachments", async (HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
+        {
+            var body = (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject()
+                       ?? throw new TsuyuException("Payload JSON inválido");
+            var rawData = body["dataBase64"]?.GetValue<string>()?.Trim();
+            if (string.IsNullOrWhiteSpace(rawData))
+                throw new TsuyuException("Falta dataBase64");
+
+            var reqMime = body["contentType"]?.GetValue<string>()?.Trim().ToLowerInvariant() ?? "";
+            var origName = body["filename"]?.GetValue<string>()?.Trim() ?? "";
+
+            string b64 = rawData;
+            if (b64.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                var comma = b64.IndexOf(',');
+                if (comma < 0) throw new TsuyuException("Data URL inválido");
+                var header = b64[5..comma];
+                var semi = header.IndexOf(';');
+                var parsedMime = (semi >= 0 ? header[..semi] : header).Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(reqMime) && !string.IsNullOrEmpty(parsedMime)) reqMime = parsedMime;
+                b64 = b64[(comma + 1)..];
+            }
+
+            byte[] bytes;
+            try { bytes = Convert.FromBase64String(b64); }
+            catch { throw new TsuyuException("Base64 inválido"); }
+
+            const int maxAttachmentBytes = 8 * 1024 * 1024;
+            if (bytes.Length == 0) throw new TsuyuException("Archivo vacío");
+            if (bytes.Length > maxAttachmentBytes) throw new TsuyuException("El archivo supera el límite de 8 MB");
+
+            var ext = Path.GetExtension(origName).TrimStart('.').ToLowerInvariant();
+            ext = Regex.Replace(ext, @"[^a-z0-9]", "");
+            if (string.IsNullOrEmpty(ext))
+            {
+                ext = reqMime switch
+                {
+                    "image/png" => "png",
+                    "image/jpeg" => "jpg",
+                    "image/webp" => "webp",
+                    "image/gif" => "gif",
+                    "image/svg+xml" => "svg",
+                    "image/avif" => "avif",
+                    "application/pdf" => "pdf",
+                    "text/plain" => "txt",
+                    "text/markdown" => "md",
+                    "application/json" => "json",
+                    "text/csv" => "csv",
+                    "video/mp4" => "mp4",
+                    "video/webm" => "webm",
+                    "audio/mpeg" => "mp3",
+                    "application/zip" => "zip",
+                    _ => "bin",
+                };
+            }
+            if (ext.Length > 10) ext = ext[..10];
+
+            var mime = !string.IsNullOrEmpty(reqMime) ? reqMime : GuessMimeFromExt(ext);
+            var safeFile = $"{Models.GenerateId("att")}.{ext}";
+            var isImage = mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) && ext != "svg";
+            var displayName = string.IsNullOrWhiteSpace(origName) ? (isImage ? $"imagen.{ext}" : safeFile) : Path.GetFileName(origName);
+
+            attachmentCache[safeFile] = (bytes, mime);
+            EnqueueBackground("guardando…", async () =>
+            {
+                using var bgStore = OpenStore();
+                var bgCommit = await bgStore.SaveAttachmentAsync(safeFile, bytes, CancellationToken.None);
+                await vaultLock.WaitAsync(CancellationToken.None);
+                try
+                {
+                    if (cachedState is not null) cachedState["headSha"] = bgCommit.CommitSha;
+                }
+                finally { vaultLock.Release(); }
+            });
+
+            return Results.Ok(new
+            {
+                file = safeFile,
+                url = $"/api/attachments/{safeFile}",
+                contentType = mime,
+                isImage,
+                size = bytes.Length,
+                filename = displayName,
+                queued = true,
+            });
+        }));
+
+        app.MapGet("/api/attachments/{file}", (string file, HttpContext ctx, CancellationToken ct) => HandleApiAsync(async () =>
+        {
+            var safeFile = Path.GetFileName(file);
+            if (string.IsNullOrWhiteSpace(safeFile))
+                return Results.NotFound(new { error = "Adjunto no encontrado" });
+
+            if (attachmentCache.TryGetValue(safeFile, out var cachedAtt))
+            {
+                ctx.Response.Headers.CacheControl = "private, max-age=86400";
+                return Results.File(cachedAtt.Bytes, cachedAtt.Mime);
+            }
+
+            using var store = OpenStore();
+            var bytes = await store.GetAttachmentAsync(safeFile, ct);
+            if (bytes is null)
+                return Results.NotFound(new { error = "Adjunto no encontrado" });
+
+            var ext = Path.GetExtension(safeFile).TrimStart('.');
+            var mime = GuessMimeFromExt(ext);
+            attachmentCache[safeFile] = (bytes, mime);
+            ctx.Response.Headers.CacheControl = "private, max-age=86400";
+            return Results.File(bytes, mime);
         }));
 
         app.MapPost("/api/bookmarks/{id}/thumbnail", async (string id, HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
