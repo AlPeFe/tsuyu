@@ -887,7 +887,7 @@ function bindEvents() {
     openInspector(id);
   };
 
-  $("btnBulkToggle").onclick = () => { state.bulkMode = !state.bulkMode; state.bulkIds.clear(); $("bulkBar").classList.toggle("visible", state.bulkMode); renderGrid(); };
+  if ($("btnBulkToggle")) $("btnBulkToggle").onclick = () => { state.bulkMode = !state.bulkMode; state.bulkIds.clear(); $("bulkBar").classList.toggle("visible", state.bulkMode); renderGrid(); };
   $("btnBulkCancel").onclick = () => { state.bulkMode = false; state.bulkIds.clear(); $("bulkBar").classList.remove("visible"); renderGrid(); };
   $("btnBulkMove").onclick = async () => { await api("/api/bookmarks/bulk", { method: "POST", body: { ids: [...state.bulkIds], action: "move", collectionId: $("bulkCol").value } }); $("btnBulkCancel").click(); await syncState(); };
   $("btnBulkTag").onclick = async () => { const raw = prompt("Etiquetas (coma):"); if (!raw) return; await api("/api/bookmarks/bulk", { method: "POST", body: { ids: [...state.bulkIds], action: "addTags", tags: raw.split(",").map((s) => s.trim()) } }); $("btnBulkCancel").click(); await syncState(); };

@@ -12,8 +12,8 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/matrix-3x3.svg" />
   <link rel="apple-touch-icon" href="./icons/matrix-3x3.svg" />
-  <link rel="stylesheet" href="./tokens.css" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./tokens.css?v=3" />
+  <link rel="stylesheet" href="./styles.css?v=3" />
 </head>
 <body>
   <div class="shell">
@@ -93,7 +93,7 @@
         </div>
 
         <div class="subbar">
-          <div class="row" style="flex:0 1 auto">
+          <div class="subbar-left">
             <h1 id="viewTitle">TODOS</h1>
             <span id="viewCount" class="pill">0</span>
           </div>
@@ -114,12 +114,11 @@
             <div class="export-wrap">
               <button id="btnExportMenu" class="ghost-btn" title="Exportar">↓ exportar</button>
               <div id="exportMenu" class="popover popover-menu" hidden>
-                <button type="button" class="menu-item" data-quick-exp="json">exportar json</button>
-                <button type="button" class="menu-item" data-quick-exp="html">exportar html</button>
-                <button type="button" class="menu-item" data-quick-exp="markdown">exportar markdown</button>
+                <button type="button" class="menu-item" data-quick-exp="json">json</button>
+                <button type="button" class="menu-item" data-quick-exp="html">html</button>
+                <button type="button" class="menu-item" data-quick-exp="markdown">markdown</button>
               </div>
             </div>
-            <button id="btnBulkToggle" class="ghost-btn" title="Selección múltiple">sel.</button>
           </div>
         </div>
 
@@ -148,7 +147,7 @@
 
   <div id="toast" class="toast"></div>
 
-  <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/app.js?v=3"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {
