@@ -12,7 +12,9 @@ public sealed record OrganizeSuggestion(
     string Type,
     string Summary,
     List<string> MatchedRules,
-    string Engine);
+    string Engine,
+    string? ContentKind = null,
+    JsonObject? Extracted = null);
 
 public static class AgentEngine
 {
@@ -87,6 +89,177 @@ public static class AgentEngine
         return (col, type, Models.NormalizeTags(tags), matched);
     }
 
+    private static readonly Regex HashtagRegex = new(@"(?<=^|[\s(])#([a-zA-Z0-9áéíóúÁÉÍÓÚñÑ][a-zA-Z0-9áéíóúÁÉÍÓÚñÑ_-]{1,30})", RegexOptions.Compiled);
+    private static readonly Regex MentionRegex = new(@"(?<=^|[\s(])@([a-zA-Z0-9_][a-zA-Z0-9_.-]{1,30})", RegexOptions.Compiled);
+    private static readonly Regex PriceRegex = new(@"(?:[€$£]\s?\d{1,6}(?:[.,]\d{1,2})?|\d{1,6}(?:[.,]\d{1,2})?\s?(?:€|eur|usd|gbp|\$|£))", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex IsoDateRegex = new(@"\b(20\d{2}-\d{2}-\d{2})\b", RegexOptions.Compiled);
+    private static readonly Regex ThinkBlockRegex = new(@"<think>.*?</think>", RegexOptions.Compiled | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+    private static readonly Regex CodeFenceRegex = new(@"^```(?:json)?\s*(.*?)\s*```$", RegexOptions.Compiled | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+
+    public static bool IsLocalOrDockerHost(string baseUrl)
+    {
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri)) return false;
+        var host = uri.Host.ToLowerInvariant();
+        if (host is "localhost" or "127.0.0.1" or "::1" or "0.0.0.0" or "host.docker.internal" or "tsuyu-ai")
+            return true;
+        if (host.EndsWith(".local", StringComparison.Ordinal) || host.EndsWith(".internal", StringComparison.Ordinal))
+            return true;
+        if (!host.Contains('.'))
+            return true;
+        if (System.Net.IPAddress.TryParse(host, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            var b = ip.GetAddressBytes();
+            if (b[0] == 10 || (b[0] == 192 && b[1] == 168) || (b[0] == 172 && b[1] >= 16 && b[1] <= 31))
+                return true;
+        }
+        return false;
+    }
+
+    public static JsonObject? ExtractJsonObject(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+
+        var cleaned = ThinkBlockRegex.Replace(raw, "").Trim();
+        var fence = CodeFenceRegex.Match(cleaned);
+        if (fence.Success)
+            cleaned = fence.Groups[1].Value.Trim();
+
+        static JsonObject? TryParseObject(string candidate)
+        {
+            try { return JsonNode.Parse(candidate) as JsonObject; }
+            catch { return null; }
+        }
+
+        var direct = TryParseObject(cleaned);
+        if (direct is not null) return direct;
+
+        // Try fenced block embedded inside surrounding prose
+        var embeddedFence = Regex.Match(cleaned, @"```(?:json)?\s*(\{.*?\})\s*```", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+        if (embeddedFence.Success)
+        {
+            var parsed = TryParseObject(embeddedFence.Groups[1].Value.Trim());
+            if (parsed is not null) return parsed;
+        }
+
+        // Scan outermost balanced {...} object respecting JSON strings/escapes
+        for (int i = 0; i < cleaned.Length; i++)
+        {
+            if (cleaned[i] != '{') continue;
+            int depth = 0;
+            bool inStr = false;
+            bool esc = false;
+            for (int j = i; j < cleaned.Length; j++)
+            {
+                char c = cleaned[j];
+                if (inStr)
+                {
+                    if (esc) esc = false;
+                    else if (c == '\\') esc = true;
+                    else if (c == '"') inStr = false;
+                }
+                else
+                {
+                    if (c == '"') inStr = true;
+                    else if (c == '{') depth++;
+                    else if (c == '}')
+                    {
+                        depth--;
+                        if (depth == 0)
+                        {
+                            var parsed = TryParseObject(cleaned[i..(j + 1)]);
+                            if (parsed is not null) return parsed;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Final fallback: first '{' to last '}'
+        var start = cleaned.IndexOf('{');
+        var end = cleaned.LastIndexOf('}');
+        if (start >= 0 && end > start)
+            return TryParseObject(cleaned[start..(end + 1)]);
+
+        return null;
+    }
+
+    private static string InferContentKind(Bookmark bm, string effectiveType, string text)
+    {
+        if (Regex.IsMatch(text, @"\b(tutorial|how[- ]to|gu[ií]a|paso a paso|step[- ]by[- ]step|curso|course)\b"))
+            return "tutorial";
+        if (Regex.IsMatch(text, @"\b(receta|recipe|ingredientes|ingredients)\b"))
+            return "receta";
+        if (Regex.IsMatch(text, @"\b(restaurante|restaurant|cafeter[ií]a|hotel|museo|direcci[oó]n|ubicaci[oó]n)\b")
+            || text.Contains("google.com/maps") || text.Contains("maps.app.goo.gl"))
+            return "lugar";
+        if (Regex.IsMatch(text, @"\b(herramienta|tool|cli|sdk|library|librer[ií]a|framework|open[- ]source)\b")
+            || string.Equals(bm.Source, "github", StringComparison.OrdinalIgnoreCase))
+            return "herramienta";
+        if (effectiveType == "video") return "video";
+        if (effectiveType == "note") return "nota";
+        if (effectiveType == "article" || Regex.IsMatch(text, @"\b(art[ií]culo|article|essay|ensayo|blog|newsletter)\b"))
+            return "articulo";
+        return "referencia";
+    }
+
+    private static (List<string> Hashtags, JsonObject? Extracted) ExtractOfflineFacts(Bookmark bm)
+    {
+        var rawText = $"{bm.Title}\n{bm.Excerpt}\n{bm.Note}";
+        var hashtags = HashtagRegex.Matches(rawText)
+            .Select(m => m.Groups[1].Value.TrimEnd('.', ','))
+            .Where(t => Regex.IsMatch(t, @"[a-zA-ZáéíóúÁÉÍÓÚñÑ]"))
+            .Select(t => t.ToLowerInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var mentions = MentionRegex.Matches(rawText)
+            .Select(m => "@" + m.Groups[1].Value.TrimEnd('.', ','))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var prices = PriceRegex.Matches(rawText)
+            .Select(m => m.Value.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var dates = IsoDateRegex.Matches(rawText)
+            .Select(m => m.Groups[1].Value)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        var extracted = new JsonObject();
+        if (hashtags.Count > 0)
+            extracted["hashtags"] = new JsonArray(hashtags.Select(h => (JsonNode?)JsonValue.Create(h)).ToArray());
+        if (mentions.Count > 0)
+            extracted["mentions"] = new JsonArray(mentions.Select(m => (JsonNode?)JsonValue.Create(m)).ToArray());
+        if (prices.Count == 1)
+            extracted["price"] = prices[0];
+        else if (prices.Count > 1)
+            extracted["prices"] = new JsonArray(prices.Select(p => (JsonNode?)JsonValue.Create(p)).ToArray());
+        if (dates.Count == 1)
+            extracted["date"] = dates[0];
+        else if (dates.Count > 1)
+            extracted["dates"] = new JsonArray(dates.Select(d => (JsonNode?)JsonValue.Create(d)).ToArray());
+
+        return (hashtags, extracted.Count > 0 ? extracted : null);
+    }
+
+    public static void ApplyOrganize(Bookmark bm, OrganizeSuggestion sugg)
+    {
+        bm.CollectionId = sugg.CollectionId;
+        bm.Tags = sugg.Tags;
+        bm.Type = sugg.Type;
+        bm.Agent.AutoTagged = true;
+        bm.Agent.AutoClassified = true;
+        bm.Agent.Summary = sugg.Summary;
+        if (!string.IsNullOrWhiteSpace(sugg.ContentKind))
+            bm.Agent.ContentKind = sugg.ContentKind;
+        if (sugg.Extracted is not null && sugg.Extracted.Count > 0)
+            bm.Agent.Extracted = sugg.Extracted.DeepClone().AsObject();
+        bm.Agent.LastReviewed = Models.NowIso();
+    }
+
     public static OrganizeSuggestion HeuristicOrganize(
         Bookmark bm, IReadOnlyList<CollectionItem> collections, IReadOnlyCollection<string> existingTags, JsonObject config)
     {
@@ -97,8 +270,10 @@ public static class AgentEngine
         var text = $"{bm.Title} {bm.Excerpt} {bm.Note} {bm.Url}".ToLowerInvariant();
         var domain = bm.Domain.ToLowerInvariant();
 
+        var (hashtags, extracted) = ExtractOfflineFacts(bm);
         var scores = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         var suggestedTags = new List<string>(ruleTags);
+        suggestedTags.AddRange(hashtags);
 
         foreach (var col in collections)
         {
@@ -109,7 +284,7 @@ public static class AgentEngine
             }
             if (BuiltinSignals.TryGetValue(col.Id, out var sig))
             {
-                if (sig.Domains.Any(d => domain.Contains(d))) score += 4.0;
+                if (!string.IsNullOrEmpty(domain) && sig.Domains.Any(d => domain.Contains(d))) score += 4.0;
                 foreach (var kw in sig.Keywords)
                 {
                     if (text.Contains(kw))
@@ -140,35 +315,58 @@ public static class AgentEngine
             .Take(Math.Max(maxTags, bm.Tags.Count))
             .ToList();
 
+        var effectiveType = ruleType ?? bm.Type;
+        var contentKind = InferContentKind(bm, effectiveType, text);
+
         var summary = !string.IsNullOrWhiteSpace(bm.Excerpt)
             ? bm.Excerpt
-            : $"Recurso guardado de {(string.IsNullOrEmpty(domain) ? bm.Url : domain)}";
+            : !string.IsNullOrWhiteSpace(bm.Note)
+                ? bm.Note
+                : (!string.IsNullOrEmpty(domain) || !string.IsNullOrEmpty(bm.Url))
+                    ? $"Recurso guardado de {(string.IsNullOrEmpty(domain) ? bm.Url : domain)}"
+                    : "Nota guardada";
         if (summary.Length > 220) summary = summary[..220];
 
         return new OrganizeSuggestion(
             chosenCol ?? (string.IsNullOrEmpty(bm.CollectionId) ? "unsorted" : bm.CollectionId),
             mergedTags,
-            ruleType ?? bm.Type,
+            effectiveType,
             summary,
             matchedRules,
-            "heuristic");
+            "heuristic",
+            contentKind,
+            extracted);
     }
 
     private static async Task<JsonObject?> CallLlmJsonAsync(string prompt, JsonObject? llmCfg, CancellationToken ct)
     {
-        if (llmCfg is null) return null;
-        var provider = (llmCfg["provider"]?.GetValue<string>() ?? "none").ToLowerInvariant();
+        var envProvider = Environment.GetEnvironmentVariable("TSUYU_LLM_PROVIDER")?.Trim();
+        var envBaseUrl = Environment.GetEnvironmentVariable("TSUYU_LLM_BASE_URL")?.Trim();
+        var envModel = Environment.GetEnvironmentVariable("TSUYU_LLM_MODEL")?.Trim();
+        var envApiKey = Environment.GetEnvironmentVariable("TSUYU_LLM_API_KEY")?.Trim();
+
+        var provider = (!string.IsNullOrEmpty(envProvider)
+            ? envProvider
+            : llmCfg?["provider"]?.GetValue<string>() ?? "none").ToLowerInvariant();
         if (provider == "none") return null;
 
-        var apiKey = llmCfg["apiKey"]?.GetValue<string>()?.Trim() ?? "";
-        if (string.IsNullOrEmpty(apiKey) && llmCfg["apiKeyEnv"]?.GetValue<string>() is string envName && !string.IsNullOrEmpty(envName))
+        var apiKey = !string.IsNullOrEmpty(envApiKey)
+            ? envApiKey
+            : llmCfg?["apiKey"]?.GetValue<string>()?.Trim() ?? "";
+        if (string.IsNullOrEmpty(apiKey) && llmCfg?["apiKeyEnv"]?.GetValue<string>() is string envName && !string.IsNullOrEmpty(envName))
             apiKey = Environment.GetEnvironmentVariable(envName) ?? "";
 
         if (provider is "openai_compatible" or "ollama")
         {
-            if (provider == "openai_compatible" && string.IsNullOrEmpty(apiKey)) return null;
-            var baseUrl = (llmCfg["baseUrl"]?.GetValue<string>() ?? (provider == "ollama" ? "http://localhost:11434/v1" : "https://api.openai.com/v1")).TrimEnd('/');
-            var model = llmCfg["model"]?.GetValue<string>() ?? (provider == "ollama" ? "llama3.2" : "gpt-4o-mini");
+            var baseUrl = (!string.IsNullOrEmpty(envBaseUrl)
+                ? envBaseUrl
+                : llmCfg?["baseUrl"]?.GetValue<string>() ?? (provider == "ollama" ? "http://localhost:11434/v1" : "https://api.openai.com/v1")).TrimEnd('/');
+            var model = !string.IsNullOrEmpty(envModel)
+                ? envModel
+                : llmCfg?["model"]?.GetValue<string>() ?? (provider == "ollama" ? "llama3.2" : "gpt-4o-mini");
+
+            if (provider == "openai_compatible" && string.IsNullOrEmpty(apiKey) && !IsLocalOrDockerHost(baseUrl))
+                return null;
 
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/chat/completions");
@@ -176,7 +374,7 @@ public static class AgentEngine
             req.Content = new StringContent(JsonSerializer.Serialize(new
             {
                 model,
-                temperature = llmCfg["temperature"]?.GetValue<double>() ?? 0.2,
+                temperature = llmCfg?["temperature"]?.GetValue<double>() ?? 0.2,
                 response_format = new { type = "json_object" },
                 messages = new object[]
                 {
@@ -189,8 +387,8 @@ public static class AgentEngine
             {
                 using var resp = await http.SendAsync(req, ct);
                 if (!resp.IsSuccessStatusCode) return null;
-                var content = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct))?["choices"]?[0]?["message"]?["content"]?.GetValue<string>();
-                return content is null ? null : JsonNode.Parse(content)?.AsObject();
+                var content = ExtractJsonObject(await resp.Content.ReadAsStringAsync(ct))?["choices"]?[0]?["message"]?["content"]?.GetValue<string>();
+                return ExtractJsonObject(content);
             }
             catch { return null; }
         }
@@ -204,13 +402,22 @@ public static class AgentEngine
         var mode = (config["agent"]?["mode"]?.GetValue<string>() ?? "hybrid").ToLowerInvariant();
         if (mode is "llm" or "hybrid")
         {
+            var maxTags = config["agent"]?["maxSuggestedTags"]?.GetValue<int>() ?? 5;
             var prompt = JsonSerializer.Serialize(new
             {
-                task = "Classify this bookmark into one of the available collections (or 'unsorted'), suggest up to 5 concise lowercase tags, pick type (link|article|image|video|document|audio), and write a 1-sentence factual summary in Spanish.",
+                task = "Classify this bookmark or note into one of the available collections (or 'unsorted'), suggest up to 5 concise lowercase tags, pick type (link|article|image|video|document|audio|note|file), pick contentKind (tutorial|herramienta|receta|articulo|video|referencia|nota|lugar), write a 1-sentence factual summary in Spanish, and extract concise structured facts into extracted (e.g. author, entities, tools, price, location, date; omit empty fields).",
                 collections = collections.Select(c => new { c.Id, c.Title, c.Description }),
                 existingTags = existingTags.Take(60),
-                bookmark = new { bm.Url, bm.Title, bm.Excerpt, bm.Note },
-                outputSchema = new { collectionId = "string", tags = new[] { "string" }, type = "string", summary = "string" },
+                bookmark = new { bm.Url, bm.Source, bm.FileKind, bm.Title, bm.Excerpt, bm.Note },
+                outputSchema = new
+                {
+                    collectionId = "string",
+                    tags = new[] { "string" },
+                    type = "string",
+                    contentKind = "string",
+                    summary = "string",
+                    extracted = new { author = "string (optional)", entities = new[] { "string" }, tools = new[] { "string" }, price = "string (optional)", location = "string (optional)", date = "string (optional)" },
+                },
             });
             var llmOut = await CallLlmJsonAsync(prompt, config["agent"]?["llm"] as JsonObject, ct);
             if (llmOut is not null)
@@ -218,17 +425,38 @@ public static class AgentEngine
                 var validCols = collections.Select(c => c.Id).Append("unsorted").ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var col = llmOut["collectionId"]?.GetValue<string>();
                 var tags = llmOut["tags"] is JsonArray ta
-                    ? Models.NormalizeTags(suggestion.Tags.Concat(ta.Select(x => x?.GetValue<string>() ?? ""))).Take(5).ToList()
+                    ? Models.NormalizeTags(suggestion.Tags.Concat(ta.Select(x => x?.GetValue<string>() ?? ""))).Take(Math.Max(maxTags, bm.Tags.Count)).ToList()
                     : suggestion.Tags;
                 var type = llmOut["type"]?.GetValue<string>();
+                var contentKind = llmOut["contentKind"]?.GetValue<string>()?.Trim().ToLowerInvariant();
+                if (contentKind?.Length > 40) contentKind = contentKind[..40];
                 var sum = llmOut["summary"]?.GetValue<string>();
+
+                JsonObject? mergedExtracted = suggestion.Extracted is not null
+                    ? suggestion.Extracted.DeepClone().AsObject()
+                    : null;
+                if (llmOut["extracted"] is JsonObject llmExtracted)
+                {
+                    mergedExtracted ??= new JsonObject();
+                    foreach (var kv in llmExtracted)
+                    {
+                        if (kv.Value is null) continue;
+                        if (kv.Value is JsonValue jv && jv.TryGetValue<string>(out var sv) && string.IsNullOrWhiteSpace(sv)) continue;
+                        if (kv.Value is JsonArray ja && ja.Count == 0) continue;
+                        mergedExtracted[kv.Key] = kv.Value.DeepClone();
+                    }
+                    if (mergedExtracted.Count == 0) mergedExtracted = null;
+                }
+
                 return suggestion with
                 {
                     CollectionId = !string.IsNullOrEmpty(col) && validCols.Contains(col) ? col : suggestion.CollectionId,
                     Tags = tags,
-                    Type = type is "link" or "article" or "image" or "video" or "document" or "audio" ? type : suggestion.Type,
+                    Type = Models.IsValidType(type) ? type!.ToLowerInvariant() : suggestion.Type,
                     Summary = !string.IsNullOrWhiteSpace(sum) ? (sum.Length > 240 ? sum[..240] : sum) : suggestion.Summary,
                     Engine = "hybrid+llm",
+                    ContentKind = !string.IsNullOrWhiteSpace(contentKind) ? contentKind : suggestion.ContentKind,
+                    Extracted = mergedExtracted,
                 };
             }
         }
@@ -250,7 +478,23 @@ public static class AgentEngine
         {
             var bm = await store.GetBookmarkAsync(entry.Id, ct) ?? Models.MakeBookmark(entry.Url, entry.Title, entry.Excerpt, collectionId: entry.CollectionId, tags: entry.Tags);
             var sugg = await OrganizeBookmarkAsync(bm, cols, allTags, config, ct);
-            bool changed = sugg.CollectionId != bm.CollectionId || !sugg.Tags.ToHashSet().SetEquals(bm.Tags) || sugg.Type != bm.Type;
+            bool changed = sugg.CollectionId != bm.CollectionId
+                || !sugg.Tags.ToHashSet().SetEquals(bm.Tags)
+                || sugg.Type != bm.Type
+                || (!string.IsNullOrWhiteSpace(sugg.ContentKind) && sugg.ContentKind != bm.Agent.ContentKind)
+                || (sugg.Extracted is not null && sugg.Extracted.Count > 0 && sugg.Extracted.ToJsonString() != bm.Agent.Extracted?.ToJsonString());
+
+            var afterNode = new JsonObject
+            {
+                ["collectionId"] = sugg.CollectionId,
+                ["tags"] = new JsonArray(sugg.Tags.Select(t => JsonValue.Create(t)).ToArray()),
+                ["type"] = sugg.Type,
+                ["summary"] = sugg.Summary,
+            };
+            if (!string.IsNullOrWhiteSpace(sugg.ContentKind))
+                afterNode["contentKind"] = sugg.ContentKind;
+            if (sugg.Extracted is not null && sugg.Extracted.Count > 0)
+                afterNode["extracted"] = sugg.Extracted.DeepClone();
 
             proposals.Add(new JsonObject
             {
@@ -263,26 +507,14 @@ public static class AgentEngine
                     ["tags"] = new JsonArray(bm.Tags.Select(t => JsonValue.Create(t)).ToArray()),
                     ["type"] = bm.Type,
                 },
-                ["after"] = new JsonObject
-                {
-                    ["collectionId"] = sugg.CollectionId,
-                    ["tags"] = new JsonArray(sugg.Tags.Select(t => JsonValue.Create(t)).ToArray()),
-                    ["type"] = sugg.Type,
-                    ["summary"] = sugg.Summary,
-                },
+                ["after"] = afterNode,
                 ["engine"] = sugg.Engine,
                 ["changed"] = changed,
             });
 
             if (changed && !dryRun)
             {
-                bm.CollectionId = sugg.CollectionId;
-                bm.Tags = sugg.Tags;
-                bm.Type = sugg.Type;
-                bm.Agent.AutoTagged = true;
-                bm.Agent.AutoClassified = true;
-                bm.Agent.Summary = sugg.Summary;
-                bm.Agent.LastReviewed = Models.NowIso();
+                ApplyOrganize(bm, sugg);
                 updated.Add(bm);
             }
         }
@@ -304,14 +536,18 @@ public static class AgentEngine
     public static async Task<JsonObject> AuditVaultAsync(GitHubVaultStore store, bool checkLinks = false, bool dedupe = false, CancellationToken ct = default)
     {
         var active = (await store.GetIndexAsync(ct)).Where(i => !i.Trashed).ToList();
-        var duplicates = active.GroupBy(i => Models.NormalizeUrl(i.Url), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).ToList();
+        var duplicates = active
+            .Where(i => !string.IsNullOrWhiteSpace(i.Url))
+            .GroupBy(i => Models.NormalizeUrl(i.Url), StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1)
+            .ToList();
         var untagged = active.Where(i => i.Tags.Count == 0).ToList();
         var unsorted = active.Where(i => i.CollectionId == "unsorted").ToList();
 
         var broken = new JsonArray();
         if (checkLinks)
         {
-            foreach (var item in active)
+            foreach (var item in active.Where(i => !string.IsNullOrWhiteSpace(i.Url)))
             {
                 var (alive, status) = await MetadataFetcher.CheckAliveAsync(item.Url, ct);
                 if (!alive) broken.Add(new JsonObject { ["id"] = item.Id, ["title"] = item.Title, ["url"] = item.Url, ["status"] = status });

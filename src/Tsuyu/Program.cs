@@ -169,14 +169,32 @@ public static class CliApp
                 }
 
                 case "add":
+                case "note":
                 {
-                    var url = p.Positionals.ElementAtOrDefault(1) ?? throw new TsuyuException("Uso: tsuyu add <url>");
+                    bool isNoteCmd = cmd == "note";
+                    var url = isNoteCmd ? "" : (p.Positionals.ElementAtOrDefault(1) ?? "");
+                    var titleArg = p.Opt("title") ?? (isNoteCmd ? p.Positionals.ElementAtOrDefault(1) : null);
+                    var noteArg = p.Opt("note") ?? (isNoteCmd && p.Positionals.Count > 2 ? string.Join(' ', p.Positionals.Skip(2)) : null);
+                    if (string.IsNullOrWhiteSpace(url) && string.IsNullOrWhiteSpace(titleArg) && string.IsNullOrWhiteSpace(noteArg))
+                        throw new TsuyuException("Uso: tsuyu add <url> | tsuyu note <título> [--note \"...\"]");
+
                     using var store = OpenStore(p);
                     bool snap = p.HasFlag("snapshot");
-                    var meta = p.HasFlag("no-fetch") ? new PageMetadata() : await MetadataFetcher.FetchAsync(url, snap);
-                    var bm = Models.MakeBookmark(url, p.Opt("title") ?? meta.Title, p.Opt("excerpt") ?? meta.Excerpt,
-                        p.Opt("note"), p.Opt("collection") ?? "unsorted", Models.ParseTagsCsv(p.Opt("tags")),
-                        p.Opt("type") ?? meta.Type, p.Opt("cover") ?? meta.Cover, meta.Favicon, p.HasFlag("favorite"));
+                    var meta = (string.IsNullOrWhiteSpace(url) || p.HasFlag("no-fetch"))
+                        ? new PageMetadata()
+                        : await MetadataFetcher.FetchAsync(url, snap);
+
+                    var bm = Models.MakeBookmark(
+                        url,
+                        title: titleArg ?? meta.Title,
+                        excerpt: p.Opt("excerpt") ?? meta.Excerpt,
+                        note: noteArg,
+                        collectionId: p.Opt("collection") ?? "unsorted",
+                        tags: Models.ParseTagsCsv(p.Opt("tags")),
+                        type: p.Opt("type") ?? (isNoteCmd ? "note" : meta.Type),
+                        cover: p.Opt("cover") ?? meta.Cover,
+                        favicon: meta.Favicon,
+                        favorite: p.HasFlag("favorite"));
 
                     if (p.HasFlag("auto-organize"))
                     {
@@ -184,13 +202,11 @@ public static class CliApp
                         var cols = await store.GetCollectionsAsync();
                         var allTags = (await store.GetIndexAsync()).SelectMany(i => i.Tags).Distinct().ToList();
                         var sugg = await AgentEngine.OrganizeBookmarkAsync(bm, cols, allTags, cfg);
-                        if (string.IsNullOrWhiteSpace(p.Opt("collection"))) bm.CollectionId = sugg.CollectionId;
-                        bm.Tags = Models.NormalizeTags(bm.Tags.Concat(sugg.Tags));
-                        if (string.IsNullOrWhiteSpace(p.Opt("type"))) bm.Type = sugg.Type;
-                        bm.Agent.AutoTagged = true;
-                        bm.Agent.AutoClassified = true;
-                        bm.Agent.Summary = sugg.Summary;
-                        bm.Agent.LastReviewed = Models.NowIso();
+                        var explicitCol = p.Opt("collection");
+                        var explicitType = p.Opt("type");
+                        AgentEngine.ApplyOrganize(bm, sugg);
+                        if (!string.IsNullOrWhiteSpace(explicitCol)) bm.CollectionId = explicitCol;
+                        if (!string.IsNullOrWhiteSpace(explicitType)) bm.Type = explicitType;
                     }
 
                     Dictionary<string, string>? snapshots = null;
@@ -201,7 +217,7 @@ public static class CliApp
                     }
                     var commit = await store.SaveBookmarksAsync([bm], snapshots: snapshots);
                     Out(new { bookmark = bm, commit }, asJson,
-                        $"OK  [{bm.Id}] {bm.Title}  col={bm.CollectionId}  tags=[{string.Join(",", bm.Tags)}]");
+                        $"OK  [{bm.Id}] ({bm.Source}/{bm.Type}) {bm.Title}  col={bm.CollectionId}  tags=[{string.Join(",", bm.Tags)}]");
                     return 0;
                 }
 
@@ -474,7 +490,8 @@ public static class CliApp
               status                                 Estado del vault privado
               config get [clave] | set <k> <v>       Lee/edita .tsuyu/config.json en GitHub
               add <url> [--auto-organize] [--snapshot] Guarda un marcador en GitHub
-              search [query] [--collection] [--tag]  Busca con sintaxis Raindrop
+              note <título> [--note "..."] [--tags]  Guarda una nota pura (sin URL) en GitHub
+              search [query] [--collection] [--tag]  Busca (soporta source:instagram, file:pdf, #tag)
               get|update|delete|highlight            Gestiona marcadores y destacados
               collections list|create|delete         Gestiona colecciones en GitHub
               tags list|rename                       Gestiona etiquetas

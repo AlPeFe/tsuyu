@@ -12,4 +12,27 @@ services:
       TSUYU_API_KEY: "${TSUYU_API_KEY:-}"
       TSUYU_AUTO_INIT: "${TSUYU_AUTO_INIT:-true}"
       TSUYU_CORS_ORIGINS: "${TSUYU_CORS_ORIGINS:-*}"
+      TSUYU_LLM_PROVIDER: "${TSUYU_LLM_PROVIDER:-}"
+      TSUYU_LLM_BASE_URL: "${TSUYU_LLM_BASE_URL:-}"
+      TSUYU_LLM_MODEL: "${TSUYU_LLM_MODEL:-}"
+      TSUYU_LLM_API_KEY: "${TSUYU_LLM_API_KEY:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+
+  tsuyu-ai:
+    profiles: ["ai"]
+    image: ghcr.io/ggml-org/llama.cpp:server
+    container_name: tsuyu-ai
+    restart: unless-stopped
+    volumes:
+      - "${TSUYU_AI_MODELS_DIR:-./models}:/models:ro"
+    command:
+      - "-m"
+      - "/models/${TSUYU_AI_MODEL_FILE:-NuExtract-tiny-v1.5-Q4_K_M.gguf}"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8080"
+      - "-c"
+      - "${TSUYU_AI_CTX_SIZE:-4096}"
+    expose:
+      - "8080"

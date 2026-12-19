@@ -157,18 +157,26 @@ public static class WebServer
         {
             var body = (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject()
                        ?? throw new TsuyuException("Payload JSON inválido");
-            var url = body["url"]?.GetValue<string>() ?? throw new TsuyuException("Falta el campo url");
+            var rawUrl = body["url"]?.GetValue<string>()?.Trim() ?? "";
+            var rawTitle = body["title"]?.GetValue<string>()?.Trim() ?? "";
+            var rawNote = body["note"]?.GetValue<string>()?.Trim() ?? "";
+            var rawType = body["type"]?.GetValue<string>()?.Trim();
+            if (string.IsNullOrEmpty(rawUrl) && string.IsNullOrEmpty(rawTitle) && string.IsNullOrEmpty(rawNote))
+                throw new TsuyuException("Falta el campo url (o title/note para guardar una nota)");
+
             bool autoOrganize = body["autoOrganize"]?.GetValue<bool>() ?? false;
             bool saveSnapshot = body["saveSnapshot"]?.GetValue<bool>() ?? false;
             bool fetchMeta = body["fetchMetadata"]?.GetValue<bool>() ?? false;
 
             using var store = OpenStore();
             var index = await store.GetIndexAsync(ct);
-            var normUrl = Models.NormalizeUrl(url);
-            var existingEntry = index.FirstOrDefault(i => !i.Trashed && Models.NormalizeUrl(i.Url).Equals(normUrl, StringComparison.OrdinalIgnoreCase));
+            var normUrl = Models.NormalizeUrl(rawUrl);
+            var existingEntry = !string.IsNullOrEmpty(normUrl)
+                ? index.FirstOrDefault(i => !i.Trashed && !string.IsNullOrEmpty(i.Url) && Models.NormalizeUrl(i.Url).Equals(normUrl, StringComparison.OrdinalIgnoreCase))
+                : null;
 
             PageMetadata? meta = null;
-            if (fetchMeta || (saveSnapshot && string.IsNullOrWhiteSpace(body["snapshotMarkdown"]?.GetValue<string>())))
+            if (!string.IsNullOrEmpty(normUrl) && (fetchMeta || (saveSnapshot && string.IsNullOrWhiteSpace(body["snapshotMarkdown"]?.GetValue<string>()))))
                 meta = await MetadataFetcher.FetchAsync(normUrl, saveSnapshot, ct);
 
             Bookmark bm;
@@ -177,30 +185,48 @@ public static class WebServer
             {
                 updatedExisting = true;
                 bm = await store.GetBookmarkAsync(existingEntry.Id, ct) ?? Models.MakeBookmark(normUrl);
-                if (body["title"]?.GetValue<string>() is string t && !string.IsNullOrWhiteSpace(t)) bm.Title = t.Trim();
+                if (!string.IsNullOrWhiteSpace(rawTitle)) bm.Title = rawTitle;
                 if (body["excerpt"]?.GetValue<string>() is string ex) bm.Excerpt = ex.Trim();
                 if (body["note"]?.GetValue<string>() is string n) bm.Note = n.Trim();
                 if (body["collectionId"]?.GetValue<string>() is string col && !string.IsNullOrWhiteSpace(col)) bm.CollectionId = col.Trim();
                 if (body["tags"] is JsonArray ta) bm.Tags = Models.NormalizeTags(ta.Select(x => x?.GetValue<string>() ?? ""));
                 if (body["cover"]?.GetValue<string>() is string cov && !string.IsNullOrWhiteSpace(cov)) bm.Cover = cov.Trim();
                 if (body["favorite"] is JsonValue fv) bm.Favorite = fv.GetValue<bool>();
+                if (body["fileKind"]?.GetValue<string>() is string fk && !string.IsNullOrWhiteSpace(fk)) bm.FileKind = fk.Trim().ToLowerInvariant();
             }
             else
             {
                 var tags = body["tags"] is JsonArray ta
                     ? ta.Select(x => x?.GetValue<string>() ?? "").ToList()
                     : Models.ParseTagsCsv(body["tags"]?.GetValue<string>());
+
+                var resolvedType = !string.IsNullOrWhiteSpace(rawType)
+                    ? rawType
+                    : (!string.IsNullOrEmpty(normUrl) ? meta?.Type : "note");
+                var fallbackTitle = !string.IsNullOrWhiteSpace(rawTitle)
+                    ? rawTitle
+                    : (!string.IsNullOrWhiteSpace(meta?.Title)
+                        ? meta.Title
+                        : (!string.IsNullOrWhiteSpace(rawNote)
+                            ? (rawNote.Length > 72 ? rawNote[..72] + "…" : rawNote)
+                            : normUrl));
+
                 bm = Models.MakeBookmark(
                     normUrl,
-                    title: body["title"]?.GetValue<string>() ?? meta?.Title,
+                    title: fallbackTitle,
                     excerpt: body["excerpt"]?.GetValue<string>() ?? meta?.Excerpt,
                     note: body["note"]?.GetValue<string>(),
                     collectionId: body["collectionId"]?.GetValue<string>() ?? "unsorted",
                     tags: tags,
-                    type: body["type"]?.GetValue<string>() ?? meta?.Type,
+                    type: resolvedType,
                     cover: body["cover"]?.GetValue<string>() ?? meta?.Cover,
                     favicon: body["favicon"]?.GetValue<string>() ?? meta?.Favicon,
                     favorite: body["favorite"]?.GetValue<bool>() ?? false);
+
+                if (body["itemSource"]?.GetValue<string>() is string itemSrc && !string.IsNullOrWhiteSpace(itemSrc))
+                    bm.Source = itemSrc.Trim().ToLowerInvariant();
+                if (body["fileKind"]?.GetValue<string>() is string fk && !string.IsNullOrWhiteSpace(fk))
+                    bm.FileKind = fk.Trim().ToLowerInvariant();
             }
 
             if (body["highlightText"]?.GetValue<string>() is string hlText && !string.IsNullOrWhiteSpace(hlText))
@@ -220,13 +246,7 @@ public static class WebServer
                 var cols = await store.GetCollectionsAsync(ct);
                 var allTags = index.SelectMany(i => i.Tags).Distinct().ToList();
                 var sugg = await AgentEngine.OrganizeBookmarkAsync(bm, cols, allTags, cfg, ct);
-                if (bm.CollectionId == "unsorted") bm.CollectionId = sugg.CollectionId;
-                bm.Tags = Models.NormalizeTags(bm.Tags.Concat(sugg.Tags));
-                bm.Type = sugg.Type;
-                bm.Agent.AutoTagged = true;
-                bm.Agent.AutoClassified = true;
-                bm.Agent.Summary = sugg.Summary;
-                bm.Agent.LastReviewed = Models.NowIso();
+                AgentEngine.ApplyOrganize(bm, sugg);
             }
 
             Dictionary<string, string>? snapshots = null;
@@ -239,7 +259,7 @@ public static class WebServer
 
             Dictionary<string, byte[]>? thumbnails = null;
             var thumbBytes = MetadataFetcher.DecodeDataUrlOrBase64(body["thumbnailBase64"]?.GetValue<string>(), out var thumbExt);
-            if (thumbBytes is null && (body["captureThumbnail"]?.GetValue<bool>() ?? true))
+            if (thumbBytes is null && !string.IsNullOrEmpty(bm.Url) && (body["captureThumbnail"]?.GetValue<bool>() ?? true))
             {
                 var captured = await MetadataFetcher.CaptureThumbnailAsync(bm.Url, bm.Cover, ct);
                 if (captured is not null)
@@ -254,9 +274,9 @@ public static class WebServer
                 thumbnails = new() { [bm.ThumbnailPath] = thumbBytes };
             }
 
-            var source = body["source"]?.GetValue<string>() ?? "api";
+            var actor = body["source"]?.GetValue<string>() ?? "api";
             var commit = await store.SaveBookmarksAsync([bm], snapshots: snapshots, thumbnails: thumbnails,
-                message: $"{source}: save {(bm.Title.Length > 55 ? bm.Title[..55] : bm.Title)}", ct: ct);
+                message: $"{actor}: save {(bm.Title.Length > 55 ? bm.Title[..55] : bm.Title)}", ct: ct);
 
             var respNode = new JsonObject
             {
@@ -275,11 +295,19 @@ public static class WebServer
             var bm = await store.GetBookmarkAsync(id, ct) ?? throw new TsuyuException($"Bookmark no encontrado: {id}");
 
             if (body["title"]?.GetValue<string>() is string t) bm.Title = t.Trim();
-            if (body["url"]?.GetValue<string>() is string u) { bm.Url = Models.NormalizeUrl(u); bm.Domain = Models.ExtractDomain(bm.Url); }
+            if (body["url"]?.GetValue<string>() is string u)
+            {
+                bm.Url = Models.NormalizeUrl(u);
+                bm.UrlHash = Models.HashUrl(bm.Url);
+                bm.Domain = Models.ExtractDomain(bm.Url);
+                bm.Source = Models.InferSourceFromUrl(bm.Url, bm.Type);
+            }
             if (body["excerpt"]?.GetValue<string>() is string ex) bm.Excerpt = ex.Trim();
             if (body["note"]?.GetValue<string>() is string n) bm.Note = n.Trim();
             if (body["collectionId"]?.GetValue<string>() is string c) bm.CollectionId = c.Trim();
             if (body["type"]?.GetValue<string>() is string ty) bm.Type = ty.Trim();
+            if (body["source"]?.GetValue<string>() is string src && !string.IsNullOrWhiteSpace(src)) bm.Source = src.Trim().ToLowerInvariant();
+            if (body["fileKind"]?.GetValue<string>() is string fk) bm.FileKind = string.IsNullOrWhiteSpace(fk) ? null : fk.Trim().ToLowerInvariant();
             if (body["cover"]?.GetValue<string>() is string cov) bm.Cover = cov.Trim();
             if (body["favorite"] is JsonValue fav) bm.Favorite = fav.GetValue<bool>();
             if (body["trashed"] is JsonValue tr) bm.Trashed = tr.GetValue<bool>();
