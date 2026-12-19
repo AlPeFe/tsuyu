@@ -15,6 +15,15 @@ namespace Tsuyu;
 /// </summary>
 public static class WebServer
 {
+    private static readonly HttpClient GhAuthHttp = CreateGhAuthHttp();
+
+    private static HttpClient CreateGhAuthHttp()
+    {
+        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("tsuyu-setup/1.0");
+        return client;
+    }
+
     public static string LocateProjectRoot()
     {
         foreach (var start in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
@@ -34,12 +43,20 @@ public static class WebServer
         string? webRoot = null,
         string? host = null,
         int? port = null,
-        Func<GitHubVaultStore>? storeFactory = null,
-        string? apiKeyOverride = null)
+        Func<IVaultStore>? storeFactory = null,
+        string? apiKeyOverride = null,
+        string? dataDirOverride = null)
     {
         var root = webRoot ?? Path.Combine(LocateProjectRoot(), "web");
-        var apiKey = apiKeyOverride ?? Environment.GetEnvironmentVariable("TSUYU_API_KEY") ?? "";
+        var runtimeSettings = RuntimeSettings.LoadEffective(dataDirOverride);
+        var settingsGate = new object();
         var corsOrigin = Environment.GetEnvironmentVariable("TSUYU_CORS_ORIGINS") ?? "*";
+
+        string GetActiveApiKey()
+        {
+            if (apiKeyOverride is not null) return apiKeyOverride;
+            lock (settingsGate) return runtimeSettings.ApiKey ?? "";
+        }
 
         var builder = WebApplication.CreateSlimBuilder();
         if (!string.IsNullOrWhiteSpace(host) && port.HasValue)
@@ -48,24 +65,30 @@ public static class WebServer
 
         var app = builder.Build();
 
-        GitHubVaultStore OpenStore() => storeFactory is not null ? storeFactory() : GitHubVaultStore.FromEnvironment();
+        IVaultStore OpenStore()
+        {
+            if (storeFactory is not null) return storeFactory();
+            lock (settingsGate) return runtimeSettings.CreateStore();
+        }
 
-        bool TryGetConfiguredRepo(out string repoName)
+        bool TryGetConfiguredVault(out string repoName, out string storageMode)
         {
             try
             {
                 using var s = OpenStore();
                 repoName = s.FullName;
+                storageMode = s.StorageKind;
                 return true;
             }
             catch
             {
                 repoName = "";
+                storageMode = "unconfigured";
                 return false;
             }
         }
 
-        // CORS + Optional Bearer/API-Key auth for DNS deployment
+        // CORS + Optional Bearer/API-Key auth
         app.Use(async (ctx, next) =>
         {
             var reqOrigin = ctx.Request.Headers.Origin.ToString();
@@ -81,9 +104,15 @@ public static class WebServer
                 return;
             }
 
+            var activeKey = GetActiveApiKey();
+            var isSetupRoute = ctx.Request.Path.StartsWithSegments("/api/setup");
+            var isPublicHealth = ctx.Request.Path.Equals("/api/health", StringComparison.OrdinalIgnoreCase);
+            var allowUnconfiguredSetup = isSetupRoute && !TryGetConfiguredVault(out _, out _);
+
             if (ctx.Request.Path.StartsWithSegments("/api") &&
-                !ctx.Request.Path.Equals("/api/health", StringComparison.OrdinalIgnoreCase) &&
-                !string.IsNullOrWhiteSpace(apiKey))
+                !isPublicHealth &&
+                !allowUnconfiguredSetup &&
+                !string.IsNullOrWhiteSpace(activeKey))
             {
                 var auth = ctx.Request.Headers.Authorization.ToString();
                 var provided = auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
@@ -96,11 +125,11 @@ public static class WebServer
                     provided = ctx.Request.Query["key"].ToString().Trim();
 
                 var a = Encoding.UTF8.GetBytes(provided);
-                var b = Encoding.UTF8.GetBytes(apiKey);
+                var b = Encoding.UTF8.GetBytes(activeKey);
                 if (a.Length != b.Length || !CryptographicOperations.FixedTimeEquals(a, b))
                 {
                     ctx.Response.StatusCode = 401;
-                    await ctx.Response.WriteAsJsonAsync(new { error = "Unauthorized: se requiere TSUYU_API_KEY válida." });
+                    await ctx.Response.WriteAsJsonAsync(new { error = "Unauthorized: se requiere clave API válida." });
                     return;
                 }
             }
@@ -208,19 +237,296 @@ public static class WebServer
         // ---- Public Health ----
         app.MapGet("/api/health", () =>
         {
-            var configured = TryGetConfiguredRepo(out var repoName);
+            var configured = TryGetConfiguredVault(out var repoName, out var storageMode);
+            string clientId;
+            lock (settingsGate) clientId = runtimeSettings.GitHubClientId;
             return Results.Ok(new
             {
                 ok = true,
                 service = "tsuyu",
                 version = "1.0.0",
                 configured,
+                storageMode,
                 repo = repoName,
-                authRequired = !string.IsNullOrWhiteSpace(apiKey),
+                authRequired = !string.IsNullOrWhiteSpace(GetActiveApiKey()),
+                githubDeviceFlowConfigured = !string.IsNullOrWhiteSpace(clientId),
                 encoderConfigured = !string.IsNullOrEmpty(AgentEngine.ResolveEncoderUrl(null)),
                 pendingJobs = Volatile.Read(ref pendingJobs),
             });
         });
+
+        // ---- First-run Setup & Storage Switching (Local / GitHub Device Flow / GitHub PAT) ----
+        var pendingGhSessions = new ConcurrentDictionary<string, (string Token, string Login, DateTimeOffset ExpiresAt)>(StringComparer.Ordinal);
+        var ghAuthHttp = GhAuthHttp;
+
+        async Task<(string Login, string AvatarUrl, List<object> PrivateRepos)> FetchGitHubIdentityAsync(string token, CancellationToken ct)
+        {
+            var apiBase = (Environment.GetEnvironmentVariable("TSUYU_GITHUB_API") ?? "https://api.github.com").TrimEnd('/');
+            using var uReq = new HttpRequestMessage(HttpMethod.Get, $"{apiBase}/user");
+            uReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            uReq.Headers.Accept.ParseAdd("application/vnd.github+json");
+            using var uResp = await ghAuthHttp.SendAsync(uReq, ct);
+            var uBody = await uResp.Content.ReadAsStringAsync(ct);
+            if (!uResp.IsSuccessStatusCode)
+                throw new TsuyuException($"Token de GitHub inválido ({(int)uResp.StatusCode}).");
+
+            var uJson = JsonNode.Parse(uBody)?.AsObject() ?? throw new TsuyuException("Respuesta inesperada de GitHub.");
+            var login = uJson["login"]?.GetValue<string>() ?? "";
+            var avatar = uJson["avatar_url"]?.GetValue<string>() ?? "";
+            if (string.IsNullOrWhiteSpace(login))
+                throw new TsuyuException("No se pudo obtener el usuario de GitHub.");
+
+            var privateRepos = new List<object>();
+            try
+            {
+                using var rReq = new HttpRequestMessage(HttpMethod.Get, $"{apiBase}/user/repos?visibility=private&affiliation=owner&sort=updated&per_page=30");
+                rReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                rReq.Headers.Accept.ParseAdd("application/vnd.github+json");
+                using var rResp = await ghAuthHttp.SendAsync(rReq, ct);
+                if (rResp.IsSuccessStatusCode && JsonNode.Parse(await rResp.Content.ReadAsStringAsync(ct)) is JsonArray arr)
+                {
+                    foreach (var item in arr.OfType<JsonObject>())
+                    {
+                        var fn = item["full_name"]?.GetValue<string>();
+                        var br = item["default_branch"]?.GetValue<string>() ?? "main";
+                        if (!string.IsNullOrWhiteSpace(fn))
+                            privateRepos.Add(new { fullName = fn, defaultBranch = br });
+                    }
+                }
+            }
+            catch { }
+
+            return (login, avatar, privateRepos);
+        }
+
+        void PruneExpiredSessions()
+        {
+            var now = DateTimeOffset.UtcNow;
+            foreach (var kv in pendingGhSessions)
+            {
+                if (kv.Value.ExpiresAt < now) pendingGhSessions.TryRemove(kv.Key, out _);
+            }
+        }
+
+        app.MapGet("/api/setup/status", () =>
+        {
+            var configured = TryGetConfiguredVault(out var repoName, out var storageMode);
+            string localPath, clientId;
+            lock (settingsGate)
+            {
+                localPath = runtimeSettings.LocalVaultPath;
+                clientId = runtimeSettings.GitHubClientId;
+            }
+            return Results.Ok(new
+            {
+                configured,
+                storageMode,
+                repo = repoName,
+                localVaultPath = localPath,
+                githubDeviceFlowConfigured = !string.IsNullOrWhiteSpace(clientId),
+                authRequired = !string.IsNullOrWhiteSpace(GetActiveApiKey()),
+            });
+        });
+
+        app.MapPost("/api/setup/local", async (HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
+        {
+            var body = ctx.Request.ContentLength > 0
+                ? (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject() ?? new JsonObject()
+                : new JsonObject();
+
+            var reqApiKey = body["apiKey"]?.GetValue<string>()?.Trim();
+            var reqPath = body["localPath"]?.GetValue<string>()?.Trim();
+            var dataDir = RuntimeSettings.ResolveDataDir(dataDirOverride);
+            var targetPath = string.IsNullOrWhiteSpace(reqPath) ? Path.Combine(dataDir, "vault") : Path.GetFullPath(reqPath);
+
+            using var localStore = new LocalVaultStore(targetPath);
+            var init = await localStore.InitVaultAsync(createIfMissing: true, ct);
+
+            lock (settingsGate)
+            {
+                runtimeSettings.StorageMode = "local";
+                runtimeSettings.LocalVaultPath = targetPath;
+                if (reqApiKey is not null) runtimeSettings.ApiKey = reqApiKey;
+                runtimeSettings.SaveToDisk(dataDirOverride);
+            }
+
+            await vaultLock.WaitAsync(ct);
+            try { cachedState = null; cachedStateAt = DateTimeOffset.MinValue; bookmarkCache.Clear(); snapshotCache.Clear(); thumbnailCache.Clear(); attachmentCache.Clear(); }
+            finally { vaultLock.Release(); }
+
+            return Results.Ok(new
+            {
+                ok = true,
+                storageMode = "local",
+                repo = localStore.FullName,
+                path = targetPath,
+                initialized = init["initialized"]?.GetValue<bool>() ?? false,
+                authRequired = !string.IsNullOrWhiteSpace(GetActiveApiKey()),
+            });
+        }));
+
+        app.MapPost("/api/setup/github/device/start", async (HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
+        {
+            var body = ctx.Request.ContentLength > 0
+                ? (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject() ?? new JsonObject()
+                : new JsonObject();
+
+            string clientId;
+            lock (settingsGate) clientId = body["clientId"]?.GetValue<string>()?.Trim() ?? runtimeSettings.GitHubClientId;
+            if (string.IsNullOrWhiteSpace(clientId))
+                throw new TsuyuException("Falta el Client ID de la GitHub OAuth App (con Device Flow activado). Puedes introducirlo aquí o usar un token personal.");
+
+            var form = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["client_id"] = clientId,
+                ["scope"] = "repo",
+            });
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://github.com/login/device/code") { Content = form };
+            req.Headers.Accept.ParseAdd("application/json");
+            using var resp = await ghAuthHttp.SendAsync(req, ct);
+            var text = await resp.Content.ReadAsStringAsync(ct);
+            var json = JsonNode.Parse(text)?.AsObject() ?? throw new TsuyuException("Respuesta inválida de GitHub Device Flow.");
+            if (!resp.IsSuccessStatusCode || json["error"] is not null)
+                throw new TsuyuException(json["error_description"]?.GetValue<string>() ?? json["error"]?.GetValue<string>() ?? "Error iniciando Device Flow en GitHub.");
+
+            lock (settingsGate)
+            {
+                runtimeSettings.GitHubClientId = clientId;
+            }
+
+            return Results.Ok(new
+            {
+                deviceCode = json["device_code"]?.GetValue<string>() ?? "",
+                userCode = json["user_code"]?.GetValue<string>() ?? "",
+                verificationUri = json["verification_uri"]?.GetValue<string>() ?? "https://github.com/login/device",
+                expiresIn = json["expires_in"]?.GetValue<int>() ?? 900,
+                interval = json["interval"]?.GetValue<int>() ?? 5,
+            });
+        }));
+
+        app.MapPost("/api/setup/github/device/poll", async (HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
+        {
+            var body = (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject()
+                       ?? throw new TsuyuException("Payload inválido");
+            var deviceCode = body["deviceCode"]?.GetValue<string>()?.Trim();
+            if (string.IsNullOrWhiteSpace(deviceCode)) throw new TsuyuException("Falta deviceCode.");
+
+            string clientId;
+            lock (settingsGate) clientId = body["clientId"]?.GetValue<string>()?.Trim() ?? runtimeSettings.GitHubClientId;
+            if (string.IsNullOrWhiteSpace(clientId)) throw new TsuyuException("Falta clientId.");
+
+            var form = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["client_id"] = clientId,
+                ["device_code"] = deviceCode,
+                ["grant_type"] = "urn:ietf:params:oauth:grant-type:device_code",
+            });
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://github.com/login/oauth/access_token") { Content = form };
+            req.Headers.Accept.ParseAdd("application/json");
+            using var resp = await ghAuthHttp.SendAsync(req, ct);
+            var json = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct))?.AsObject()
+                       ?? throw new TsuyuException("Respuesta inválida de GitHub.");
+
+            var err = json["error"]?.GetValue<string>();
+            if (!string.IsNullOrEmpty(err))
+            {
+                if (err is "authorization_pending" or "slow_down")
+                    return Results.Ok(new { status = "pending", slowDown = err == "slow_down" });
+                return Results.Ok(new { status = "error", error = json["error_description"]?.GetValue<string>() ?? err });
+            }
+
+            var accessToken = json["access_token"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(accessToken))
+                return Results.Ok(new { status = "pending" });
+
+            var (login, avatar, privateRepos) = await FetchGitHubIdentityAsync(accessToken, ct);
+            PruneExpiredSessions();
+            var sessionId = Models.GenerateId("ghs");
+            pendingGhSessions[sessionId] = (accessToken, login, DateTimeOffset.UtcNow.AddMinutes(15));
+
+            return Results.Ok(new
+            {
+                status = "authorized",
+                sessionId,
+                login,
+                avatarUrl = avatar,
+                suggestedRepo = $"{login}/tsuyu-vault",
+                privateRepos,
+            });
+        }));
+
+        app.MapPost("/api/setup/github/verify-token", async (HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
+        {
+            var body = (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject()
+                       ?? throw new TsuyuException("Payload inválido");
+            var token = body["token"]?.GetValue<string>()?.Trim();
+            if (string.IsNullOrWhiteSpace(token))
+                throw new TsuyuException("Introduce tu token personal de GitHub.");
+
+            var (login, avatar, privateRepos) = await FetchGitHubIdentityAsync(token, ct);
+            PruneExpiredSessions();
+            var sessionId = Models.GenerateId("ghs");
+            pendingGhSessions[sessionId] = (token, login, DateTimeOffset.UtcNow.AddMinutes(15));
+
+            return Results.Ok(new
+            {
+                sessionId,
+                login,
+                avatarUrl = avatar,
+                suggestedRepo = $"{login}/tsuyu-vault",
+                privateRepos,
+            });
+        }));
+
+        app.MapPost("/api/setup/github/complete", async (HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
+        {
+            var body = (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject()
+                       ?? throw new TsuyuException("Payload inválido");
+            var sessionId = body["sessionId"]?.GetValue<string>()?.Trim() ?? "";
+            if (!pendingGhSessions.TryGetValue(sessionId, out var sess) || sess.ExpiresAt < DateTimeOffset.UtcNow)
+                throw new TsuyuException("La sesión de conexión con GitHub ha caducado. Vuelve a conectar.");
+
+            var repoInput = body["repo"]?.GetValue<string>()?.Trim() ?? $"{sess.Login}/tsuyu-vault";
+            if (!repoInput.Contains('/')) repoInput = $"{sess.Login}/{repoInput}";
+            var parts = repoInput.Split('/', 2, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length != 2) throw new TsuyuException("Formato de repositorio inválido (usa propietario/repositorio).");
+
+            var branch = body["branch"]?.GetValue<string>()?.Trim();
+            if (string.IsNullOrWhiteSpace(branch)) branch = "main";
+            bool createIfMissing = body["createIfMissing"]?.GetValue<bool>() ?? true;
+            var reqApiKey = body["apiKey"]?.GetValue<string>()?.Trim();
+            var apiBase = Environment.GetEnvironmentVariable("TSUYU_GITHUB_API") ?? "https://api.github.com";
+
+            using var ghStore = new GitHubVaultStore(parts[0], parts[1], sess.Token, branch, apiBase, requirePrivate: true);
+            var init = await ghStore.InitVaultAsync(createIfMissing: createIfMissing, ct);
+
+            pendingGhSessions.TryRemove(sessionId, out _);
+
+            lock (settingsGate)
+            {
+                runtimeSettings.StorageMode = "github";
+                runtimeSettings.GitHubRepo = $"{parts[0]}/{parts[1]}";
+                runtimeSettings.GitHubBranch = ghStore.Branch;
+                runtimeSettings.GitHubToken = sess.Token;
+                if (reqApiKey is not null) runtimeSettings.ApiKey = reqApiKey;
+                runtimeSettings.SaveToDisk(dataDirOverride);
+            }
+
+            await vaultLock.WaitAsync(ct);
+            try { cachedState = null; cachedStateAt = DateTimeOffset.MinValue; bookmarkCache.Clear(); snapshotCache.Clear(); thumbnailCache.Clear(); attachmentCache.Clear(); }
+            finally { vaultLock.Release(); }
+
+            return Results.Ok(new
+            {
+                ok = true,
+                storageMode = "github",
+                repo = $"{parts[0]}/{parts[1]}",
+                branch = ghStore.Branch,
+                created = init["created"]?.GetValue<bool>() ?? false,
+                initialized = init["initialized"]?.GetValue<bool>() ?? false,
+                authRequired = !string.IsNullOrWhiteSpace(GetActiveApiKey()),
+            });
+        }));
 
         // ---- Server-Sent Events for real-time background sync updates ----
         app.MapGet("/api/events", async (HttpContext ctx, CancellationToken ct) =>
@@ -1467,15 +1773,20 @@ public static class WebServer
 
     public static async Task<int> RunAsync(string host = "0.0.0.0", int port = 8765, string? webRoot = null)
     {
-        // Auto-initialize private repo schema on container startup if TSUYU_AUTO_INIT=true
+        // Auto-initialize vault on container startup if configured and TSUYU_AUTO_INIT=true
         var autoInit = Environment.GetEnvironmentVariable("TSUYU_AUTO_INIT");
-        if (string.Equals(autoInit, "true", StringComparison.OrdinalIgnoreCase))
+        var startupSettings = RuntimeSettings.LoadEffective();
+        if (!startupSettings.IsConfigured)
+        {
+            Console.WriteLine("tsuyu: sin configurar todavía — abre la web para completar el asistente inicial.");
+        }
+        else if (string.Equals(autoInit, "true", StringComparison.OrdinalIgnoreCase))
         {
             try
             {
-                using var store = GitHubVaultStore.FromEnvironment();
+                using var store = startupSettings.CreateStore();
                 var init = await store.InitVaultAsync(createIfMissing: true);
-                Console.WriteLine($"tsuyu vault ready: {init["repo"]} (private={init["private"]}, initialized={init["initialized"]})");
+                Console.WriteLine($"tsuyu vault ready: {init["repo"]} (mode={store.StorageKind}, initialized={init["initialized"]})");
             }
             catch (Exception ex)
             {

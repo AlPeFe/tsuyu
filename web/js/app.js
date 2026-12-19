@@ -100,6 +100,8 @@ async function withButtonBusy(btn, busyText, fn) {
 const state = {
   repo: "",
   branch: "main",
+  storageMode: "",
+  githubDeviceFlowConfigured: false,
   headSha: "",
   config: { ui: { theme: "light", viewMode: "list", sortBy: "created_desc" }, agent: { mode: "hybrid", llm: {} }, extension: {} },
   collections: [],
@@ -110,6 +112,8 @@ const state = {
   selected: null,
   selectedSnapshot: null,
 };
+let modalLocked = false;
+let devicePollTimer = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -200,6 +204,7 @@ async function saveUiPref(patch) {
 function applyStateData(data) {
   state.repo = data.repo || "";
   state.branch = data.branch || "main";
+  state.storageMode = data.storageMode || state.storageMode || "github";
   state.headSha = data.headSha || "";
   state.config = data.config || state.config;
   state.collections = data.collections || [];
@@ -208,8 +213,9 @@ function applyStateData(data) {
   if (state.activeView.startsWith("col:") && !state.collections.some((c) => c.id === state.activeView.slice(4))) {
     state.activeView = "all";
   }
-  $("repoHeader").textContent = `${state.repo} @ ${state.headSha.slice(0, 7)}`;
-  $("repoFoot").textContent = `${state.repo} (${state.branch})`;
+  const isLocal = state.storageMode === "local";
+  $("repoHeader").textContent = isLocal ? "almacenamiento local" : `${state.repo} @ ${state.headSha.slice(0, 7)}`;
+  $("repoFoot").textContent = isLocal ? "bóveda local" : `${state.repo} (${state.branch})`;
   applyThemeAndUi();
   renderAll();
 }
@@ -268,6 +274,18 @@ function upsertBookmarkInUi(bm, headSha) {
 async function syncState(forceRemote = false) {
   setLed("busy");
   try {
+    const hResp = await fetch("/api/health", { cache: "no-store" });
+    if (hResp.ok) {
+      const health = await hResp.json();
+      state.storageMode = health.storageMode || "";
+      state.githubDeviceFlowConfigured = Boolean(health.githubDeviceFlowConfigured);
+      if (!health.configured) {
+        setLed("ok");
+        $("repoHeader").textContent = "pendiente de configurar";
+        openSetupWizard({ firstRun: true });
+        return;
+      }
+    }
     const data = await api(forceRemote ? "/api/sync" : "/api/state", { method: forceRemote ? "POST" : "GET" });
     applyStateData(data);
     try { localStorage.setItem(STATE_CACHE_KEY, JSON.stringify(data)); } catch {}
@@ -790,13 +808,295 @@ function renderInspector() {
   });
 }
 
-function openModal(html) {
+function openModal(html, { locked = false } = {}) {
+  if (devicePollTimer) { clearInterval(devicePollTimer); devicePollTimer = null; }
+  modalLocked = locked;
   $("modalBox").innerHTML = html;
   $("modalBackdrop").classList.add("open");
 }
 
-function closeModal() {
+function closeModal(force = false) {
+  if (modalLocked && !force) return;
+  if (devicePollTimer) { clearInterval(devicePollTimer); devicePollTimer = null; }
+  modalLocked = false;
   $("modalBackdrop").classList.remove("open");
+}
+
+function generateRandomKey() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function openSetupWizard({ firstRun = false } = {}) {
+  const closeBtn = firstRun ? "" : `<button id="mX" class="key key-sm">x</button>`;
+
+  function renderChoice() {
+    openModal(`
+      <div class="modal-hdr">
+        <h2>${firstRun ? "bienvenido a tsuyu" : "almacenamiento"}</h2>
+        ${closeBtn}
+      </div>
+      <div style="font-size:12.5px;color:var(--ink-soft)">
+        Elige dónde quieres guardar tus marcadores, notas e imágenes. Puedes cambiarlo más adelante.
+      </div>
+      <div class="setup-grid">
+        <button id="wizChooseLocal" type="button" class="setup-choice">
+          <div class="setup-choice-title"><span class="pill pill-teal">LOC</span> Guardar en local</div>
+          <div class="setup-choice-desc">Sin cuenta de GitHub. Todo se guarda en el disco local del servidor de forma instantánea y privada.</div>
+        </button>
+        <button id="wizChooseGh" type="button" class="setup-choice">
+          <div class="setup-choice-title"><span class="pill pill-sky">GIT</span> Conectar con GitHub</div>
+          <div class="setup-choice-desc">Sincroniza con un repositorio <strong>privado</strong> en tu cuenta de GitHub con historial completo.</div>
+        </button>
+      </div>
+    `, { locked: firstRun });
+    if ($("mX")) $("mX").onclick = () => closeModal(true);
+    $("wizChooseLocal").onclick = renderLocal;
+    $("wizChooseGh").onclick = () => renderGitHubAuth("device");
+  }
+
+  function renderLocal() {
+    openModal(`
+      <div class="modal-hdr">
+        <h2>almacenamiento local</h2>
+        ${closeBtn}
+      </div>
+      <div class="setup-notice">
+        Tus marcadores, notas e imágenes se guardarán directamente en el volumen persistente local del servidor (sin necesidad de GitHub).
+      </div>
+      <div class="field">
+        <label>clave de acceso (opcional — déjalo vacío si solo accedes en red local)</label>
+        <div class="row">
+          <input id="wizLocalKey" class="input" type="text" placeholder="sin clave (acceso directo en LAN)" value="${esc(getApiKey())}" />
+          <button id="wizGenKey" type="button" class="key key-sm" style="flex:0 0 auto">generar</button>
+        </div>
+      </div>
+      <div class="row-between">
+        <button id="wizBack" type="button" class="key key-sm">← volver</button>
+        <button id="wizSaveLocal" type="button" class="key key-accent">empezar en local</button>
+      </div>
+    `, { locked: firstRun });
+    if ($("mX")) $("mX").onclick = () => closeModal(true);
+    $("wizBack").onclick = renderChoice;
+    $("wizGenKey").onclick = () => { $("wizLocalKey").value = generateRandomKey(); };
+    $("wizSaveLocal").onclick = () => withButtonBusy($("wizSaveLocal"), "preparando…", async () => {
+      const apiKey = $("wizLocalKey").value.trim();
+      await api("/api/setup/local", { method: "POST", body: { apiKey }, label: "configurando…" });
+      setApiKey(apiKey);
+      try { localStorage.removeItem(STATE_CACHE_KEY); } catch {}
+      closeModal(true);
+      connectEvents();
+      await syncState(false);
+      toast("almacenamiento local listo");
+    });
+  }
+
+  function renderGitHubAuth(tab = "device") {
+    const hasServerClientId = state.githubDeviceFlowConfigured;
+    openModal(`
+      <div class="modal-hdr">
+        <h2>conectar con github</h2>
+        ${closeBtn}
+      </div>
+      <div class="setup-tabs">
+        <button id="tabGhDevice" type="button" class="key key-sm ${tab === "device" ? "active" : ""}">conectar con github</button>
+        <button id="tabGhPat" type="button" class="key key-sm ${tab === "pat" ? "active" : ""}">token personal</button>
+      </div>
+      ${tab === "device" ? `
+        ${hasServerClientId ? "" : `
+          <div class="field">
+            <label>client id de tu github oauth app (con device flow activado)</label>
+            <input id="wizGhClientId" class="input" placeholder="Ov23li…" />
+            <div style="font-size:11px;color:var(--muted)">
+              Crea una OAuth App en <a href="https://github.com/settings/developers" target="_blank" rel="noopener">GitHub Developer Settings ↗</a>, activa <strong>Enable Device Flow</strong> y pega aquí su Client ID (público, sin secreto).
+            </div>
+          </div>
+        `}
+        <div id="wizDeviceArea">
+          <div class="setup-notice">
+            Te daremos un código de un solo uso para autorizar Tsuyu directamente en <strong>github.com/login/device</strong>, sin configurar callbacks ni editar archivos <code>.env</code>.
+          </div>
+        </div>
+        <div class="row-between">
+          <button id="wizBack" type="button" class="key key-sm">← volver</button>
+          <button id="wizStartDevice" type="button" class="key key-accent">obtener código de github</button>
+        </div>
+      ` : `
+        <div class="field">
+          <label>token personal de github (pat)</label>
+          <input id="wizGhToken" class="input" type="password" placeholder="ghp_… o github_pat_…" />
+          <div style="font-size:11px;color:var(--muted)">
+            Puedes crear un <a href="https://github.com/settings/tokens/new?scopes=repo&description=tsuyu" target="_blank" rel="noopener">token clásico (scope repo) ↗</a> o un <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Fine-Grained PAT ↗</a> con permiso <em>Contents: Read & Write</em>.
+          </div>
+        </div>
+        <div class="row-between">
+          <button id="wizBack" type="button" class="key key-sm">← volver</button>
+          <button id="wizVerifyPat" type="button" class="key key-accent">continuar →</button>
+        </div>
+      `}
+    `, { locked: firstRun });
+
+    if ($("mX")) $("mX").onclick = () => closeModal(true);
+    $("wizBack").onclick = renderChoice;
+    $("tabGhDevice").onclick = () => renderGitHubAuth("device");
+    $("tabGhPat").onclick = () => renderGitHubAuth("pat");
+
+    if ($("wizStartDevice")) {
+      $("wizStartDevice").onclick = () => withButtonBusy($("wizStartDevice"), "conectando…", async () => {
+        const clientId = $("wizGhClientId")?.value.trim() || undefined;
+        const start = await api("/api/setup/github/device/start", {
+          method: "POST",
+          body: { clientId },
+          label: "conectando…",
+        });
+        $("wizStartDevice").hidden = true;
+        $("wizDeviceArea").innerHTML = `
+          <div class="device-code-box">
+            <div style="font-size:12px;color:var(--muted)">Introduce este código en GitHub para autorizar Tsuyu:</div>
+            <div class="device-code">${esc(start.userCode)}</div>
+            <div class="row-between" style="justify-content:center">
+              <button id="wizCopyCode" type="button" class="key key-sm">copiar código</button>
+              <a class="key key-accent key-sm" href="${esc(start.verificationUri)}" target="_blank" rel="noopener">abrir github ↗</a>
+            </div>
+            <div id="wizPollStatus" style="font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:6px">
+              <span class="spinner"></span> esperando autorización en GitHub…
+            </div>
+          </div>
+        `;
+        $("wizCopyCode").onclick = () => {
+          navigator.clipboard?.writeText(start.userCode).catch(() => {});
+          toast("código copiado");
+        };
+        const intervalMs = Math.max(5, Number(start.interval || 5)) * 1000;
+        devicePollTimer = setInterval(async () => {
+          try {
+            const p = await api("/api/setup/github/device/poll", {
+              method: "POST",
+              body: { clientId, deviceCode: start.deviceCode },
+              silent: true,
+            });
+            if (p.status === "authorized") {
+              clearInterval(devicePollTimer);
+              devicePollTimer = null;
+              renderGitHubRepoStep(p);
+            } else if (p.status === "error") {
+              clearInterval(devicePollTimer);
+              devicePollTimer = null;
+              if ($("wizPollStatus")) $("wizPollStatus").textContent = `error: ${p.error}`;
+              $("wizStartDevice").hidden = false;
+            }
+          } catch {}
+        }, intervalMs);
+      });
+    }
+
+    if ($("wizVerifyPat")) {
+      $("wizVerifyPat").onclick = () => withButtonBusy($("wizVerifyPat"), "verificando…", async () => {
+        const token = $("wizGhToken").value.trim();
+        if (!token) { toast("pega tu token de GitHub"); return; }
+        const info = await api("/api/setup/github/verify-token", {
+          method: "POST",
+          body: { token },
+          label: "verificando…",
+        });
+        renderGitHubRepoStep(info);
+      });
+    }
+  }
+
+  function renderGitHubRepoStep(authInfo) {
+    const existingList = authInfo.privateRepos || [];
+    const defaultRepo = authInfo.suggestedRepo || `${authInfo.login}/tsuyu-vault`;
+    openModal(`
+      <div class="modal-hdr">
+        <h2>configurar bóveda privada</h2>
+        ${closeBtn}
+      </div>
+      <div style="font-size:12.5px;color:var(--ink-soft)">
+        Conectado como <strong>@${esc(authInfo.login)}</strong>
+      </div>
+      ${existingList.length ? `
+        <div class="field">
+          <label>usar un repositorio privado existente (opcional)</label>
+          <select id="wizExistingRepo" class="select">
+            <option value="">— crear repositorio nuevo —</option>
+            ${existingList.map((r) => `<option value="${esc(r.fullName)}">${esc(r.fullName)}</option>`).join("")}
+          </select>
+        </div>
+      ` : ""}
+      <div class="field">
+        <label>repositorio privado de datos</label>
+        <input id="wizRepoName" class="input" value="${esc(defaultRepo)}" placeholder="${esc(defaultRepo)}" />
+      </div>
+      <div id="wizRepoNotice" class="setup-notice">
+        <strong>Aviso:</strong> Si <code>${esc(defaultRepo)}</code> no existe, Tsuyu creará un repositorio <strong>privado</strong> nuevo en tu cuenta de GitHub e inicializará las carpetas de la aplicación. Nunca se usarán repositorios públicos.
+      </div>
+      <label class="check-label">
+        <input id="wizConfirmCreate" type="checkbox" checked />
+        Confirmo crear o usar este repositorio privado en mi cuenta de GitHub
+      </label>
+      <div class="field">
+        <label>clave de acceso a la app (opcional — déjalo vacío si solo accedes en red local)</label>
+        <div class="row">
+          <input id="wizGhApiKey" class="input" type="text" placeholder="sin clave (acceso directo en LAN)" value="${esc(getApiKey())}" />
+          <button id="wizGenGhKey" type="button" class="key key-sm" style="flex:0 0 auto">generar</button>
+        </div>
+      </div>
+      <div class="row-between">
+        <button id="wizBackGh" type="button" class="key key-sm">← volver</button>
+        <button id="wizFinishGh" type="button" class="key key-accent">crear y conectar</button>
+      </div>
+    `, { locked: firstRun });
+
+    if ($("mX")) $("mX").onclick = () => closeModal(true);
+    $("wizBackGh").onclick = () => renderGitHubAuth("device");
+    $("wizGenGhKey").onclick = () => { $("wizGhApiKey").value = generateRandomKey(); };
+    if ($("wizExistingRepo")) {
+      $("wizExistingRepo").onchange = () => {
+        const v = $("wizExistingRepo").value;
+        $("wizRepoName").value = v || defaultRepo;
+        updateNotice();
+      };
+    }
+    const updateNotice = () => {
+      const target = ($("wizRepoName").value || defaultRepo).trim();
+      const exists = existingList.some((r) => r.fullName.toLowerCase() === target.toLowerCase());
+      $("wizRepoNotice").innerHTML = exists
+        ? `<strong>Repositorio existente:</strong> Tsuyu se conectará a tu repositorio privado <code>${esc(target)}</code> e inicializará los archivos que falten.`
+        : `<strong>Aviso:</strong> Si <code>${esc(target)}</code> no existe, Tsuyu creará un repositorio <strong>privado</strong> nuevo en tu cuenta de GitHub e inicializará las carpetas de la aplicación.`;
+    };
+    $("wizRepoName").oninput = updateNotice;
+    updateNotice();
+
+    $("wizFinishGh").onclick = () => withButtonBusy($("wizFinishGh"), "conectando…", async () => {
+      if (!$("wizConfirmCreate").checked) {
+        toast("marca la casilla de confirmación primero");
+        return;
+      }
+      const repo = $("wizRepoName").value.trim();
+      if (!repo) { toast("indica un nombre de repositorio"); return; }
+      const apiKey = $("wizGhApiKey").value.trim();
+      const res = await api("/api/setup/github/complete", {
+        method: "POST",
+        label: "inicializando…",
+        body: {
+          sessionId: authInfo.sessionId,
+          repo,
+          createIfMissing: true,
+          apiKey,
+        },
+      });
+      setApiKey(apiKey);
+      try { localStorage.removeItem(STATE_CACHE_KEY); } catch {}
+      closeModal(true);
+      connectEvents();
+      await syncState(false);
+      toast(res.created ? `repositorio privado ${res.repo} creado` : `conectado a ${res.repo}`);
+    });
+  }
+
+  renderChoice();
 }
 
 function openApiKeyModal(notice = "") {
@@ -1075,6 +1375,9 @@ function openNewColModal() {
 
 function openConfigModal() {
   const c = state.config;
+  const storageSummary = state.storageMode === "local"
+    ? `<span class="pill pill-teal">LOCAL</span> <span>carpeta local del servidor</span>`
+    : `<span class="pill pill-sky">GITHUB</span> <span>${esc(state.repo || "sin configurar")}</span>`;
   openModal(`
     <div class="modal-hdr"><h2>configuración</h2><button id="mX" class="key key-sm">x</button></div>
     <div class="field">
@@ -1085,6 +1388,14 @@ function openConfigModal() {
       </select>
     </div>
     <div class="row-end"><button id="cfgSave" class="key key-accent key-sm">guardar ajustes</button></div>
+
+    <div class="config-section">
+      <h3>almacenamiento</h3>
+      <div class="row-between">
+        <div style="display:flex;align-items:center;gap:8px;font-size:12px;min-width:0;overflow-wrap:anywhere">${storageSummary}</div>
+        <button id="cfgStorage" type="button" class="key key-sm">cambiar…</button>
+      </div>
+    </div>
 
     <div class="config-section">
       <h3>importar</h3>
@@ -1108,6 +1419,7 @@ function openConfigModal() {
     </div>
   `);
   $("mX").onclick = closeModal;
+  if ($("cfgStorage")) $("cfgStorage").onclick = () => openSetupWizard({ firstRun: false });
   $("cfgSave").onclick = () => withButtonBusy($("cfgSave"), "guardando…", async () => {
     state.config.ui = { ...(state.config.ui || {}), theme: $("cfgTheme").value };
     await api("/api/config?async=true", { method: "PUT", body: state.config, label: "guardando…" });

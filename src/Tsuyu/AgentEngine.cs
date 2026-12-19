@@ -593,7 +593,7 @@ public static class AgentEngine
         return suggestion;
     }
 
-    public static async Task<JsonObject> TriageUnsortedAsync(GitHubVaultStore store, bool dryRun = false, int limit = 50, CancellationToken ct = default)
+    public static async Task<JsonObject> TriageUnsortedAsync(IVaultStore store, bool dryRun = false, int limit = 50, CancellationToken ct = default)
     {
         var config = await store.GetConfigAsync(ct);
         var cols = await store.GetCollectionsAsync(ct);
@@ -663,7 +663,7 @@ public static class AgentEngine
         };
     }
 
-    public static async Task<JsonObject> AuditVaultAsync(GitHubVaultStore store, bool checkLinks = false, bool dedupe = false, CancellationToken ct = default)
+    public static async Task<JsonObject> AuditVaultAsync(IVaultStore store, bool checkLinks = false, bool dedupe = false, CancellationToken ct = default)
     {
         var active = (await store.GetIndexAsync(ct)).Where(i => !i.Trashed).ToList();
         var duplicates = active
@@ -719,7 +719,7 @@ public static class AgentEngine
         };
     }
 
-    public static async Task<JsonObject> GenerateDigestAsync(GitHubVaultStore store, int days = 7, CancellationToken ct = default)
+    public static async Task<JsonObject> GenerateDigestAsync(IVaultStore store, int days = 7, CancellationToken ct = default)
     {
         var cutoff = DateTime.UtcNow.AddDays(-days).ToString("yyyy-MM-ddTHH:mm:ssZ");
         var recent = (await store.GetIndexAsync(ct)).Where(i => !i.Trashed && string.CompareOrdinal(i.Created, cutoff) >= 0).ToList();
@@ -753,7 +753,7 @@ public static class AgentEngine
         };
     }
 
-    public static async Task<JsonObject> AskVaultAsync(GitHubVaultStore store, string question, int topK = 8, CancellationToken ct = default)
+    public static async Task<JsonObject> AskVaultAsync(IVaultStore store, string question, int topK = 8, CancellationToken ct = default)
     {
         var tokens = Regex.Matches(question.ToLowerInvariant(), @"[a-z0-9áéíóúñ]{2,}")
             .Select(m => m.Value).Where(t => !Stopwords.Contains(t)).Distinct().ToList();
