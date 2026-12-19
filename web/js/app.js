@@ -4,6 +4,8 @@
  */
 
 const API_KEY_STORAGE = "tsuyu_api_key_v1";
+const STATE_CACHE_KEY = "tsuyu_state_cache_v1";
+let isQuickSaving = false;
 
 const state = {
   repo: "",
@@ -105,25 +107,81 @@ async function saveUiPref(patch) {
   }
 }
 
-async function syncState() {
+function applyStateData(data) {
+  state.repo = data.repo || "";
+  state.branch = data.branch || "main";
+  state.headSha = data.headSha || "";
+  state.config = data.config || state.config;
+  state.collections = data.collections || [];
+  state.filters = data.filters || [];
+  state.items = data.items || [];
+  $("repoHeader").textContent = `${state.repo} @ ${state.headSha.slice(0, 7)}`;
+  $("repoFoot").textContent = `${state.repo} (${state.branch})`;
+  applyThemeAndUi();
+  renderAll();
+}
+
+function hydrateCachedState() {
+  try {
+    const raw = localStorage.getItem(STATE_CACHE_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (data && Array.isArray(data.items)) applyStateData(data);
+  } catch {}
+}
+
+function upsertBookmarkInUi(bm, headSha) {
+  if (!bm || !bm.id) return;
+  const entry = {
+    id: bm.id,
+    url: bm.url || "",
+    urlHash: bm.urlHash || "",
+    domain: bm.domain || "",
+    title: bm.title || bm.url || "Sin título",
+    excerpt: (bm.excerpt || "").slice(0, 280),
+    collectionId: bm.collectionId || "unsorted",
+    tags: bm.tags || [],
+    type: bm.type || "link",
+    source: bm.source || "web",
+    fileKind: bm.fileKind || null,
+    cover: bm.cover || "",
+    thumbnailPath: bm.thumbnailPath || null,
+    favicon: bm.favicon || "",
+    favorite: Boolean(bm.favorite),
+    trashed: Boolean(bm.trashed),
+    broken: Boolean(bm.broken),
+    highlightCount: (bm.highlights || []).length,
+    firstHighlight: (bm.highlights || [])[0]?.text?.slice(0, 140) || null,
+    hasNote: Boolean((bm.note || "").trim()),
+    hasSnapshot: Boolean(bm.snapshotPath),
+    created: bm.created || new Date().toISOString(),
+    updated: bm.updated || new Date().toISOString(),
+  };
+  const rest = state.items.filter((x) => x.id !== entry.id);
+  state.items = [entry, ...rest];
+  if (headSha) {
+    state.headSha = headSha;
+    $("repoHeader").textContent = `${state.repo} @ ${state.headSha.slice(0, 7)}`;
+  }
+  try {
+    localStorage.setItem(STATE_CACHE_KEY, JSON.stringify({
+      repo: state.repo, branch: state.branch, headSha: state.headSha,
+      config: state.config, collections: state.collections, filters: state.filters, items: state.items,
+    }));
+  } catch {}
+  renderAll();
+}
+
+async function syncState(forceRemote = false) {
   setLed("busy");
   try {
-    const data = await api("/api/state");
-    state.repo = data.repo || "";
-    state.branch = data.branch || "main";
-    state.headSha = data.headSha || "";
-    state.config = data.config || state.config;
-    state.collections = data.collections || [];
-    state.filters = data.filters || [];
-    state.items = data.items || [];
-    $("repoHeader").textContent = `${state.repo} @ ${state.headSha.slice(0, 7)}`;
-    $("repoFoot").textContent = `${state.repo} (${state.branch})`;
+    const data = await api(forceRemote ? "/api/sync" : "/api/state", { method: forceRemote ? "POST" : "GET" });
+    applyStateData(data);
+    try { localStorage.setItem(STATE_CACHE_KEY, JSON.stringify(data)); } catch {}
     fetch("/api/health", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((h) => { if (h) state.encoderConfigured = Boolean(h.encoderConfigured); })
       .catch(() => {});
-    applyThemeAndUi();
-    renderAll();
     setLed("ok");
   } catch (err) {
     setLed("err");
@@ -612,6 +670,7 @@ async function exportBookmarks(fmt) {
 }
 
 async function quickSaveFromBar() {
+  if (isQuickSaving) return;
   const input = $("quickInput");
   const btn = $("btnQuickSave");
   const raw = (input.value || "").trim();
@@ -624,7 +683,9 @@ async function quickSaveFromBar() {
     : raw;
   const isPureNote = !url;
 
+  isQuickSaving = true;
   btn.disabled = true;
+  btn.textContent = "guardando…";
   input.disabled = true;
   setLed("busy");
   try {
@@ -645,14 +706,17 @@ async function quickSaveFromBar() {
     input.value = "";
     closePopovers();
     const bm = res.bookmark || {};
+    upsertBookmarkInUi(bm, res.commit?.commitSha);
+    setLed("ok");
     const tagPreview = (bm.tags || []).slice(0, 3).map((t) => `#${t}`).join(" ");
-    toast(`guardado en ${bm.collectionId || "unsorted"}${tagPreview ? ` · ${tagPreview}` : ""}`);
-    await syncState();
+    toast(`${res.updated ? "actualizado" : "guardado"} en ${bm.collectionId || "unsorted"}${tagPreview ? ` · ${tagPreview}` : ""}`);
   } catch (err) {
     setLed("err");
     toast(`error: ${err.message}`);
   } finally {
+    isQuickSaving = false;
     btn.disabled = false;
+    btn.textContent = "guardar";
     input.disabled = false;
   }
 }
@@ -732,9 +796,10 @@ function openAddModal(prefill = null) {
           source: data.source || "web",
         },
       });
-      toast(`guardado en ${res.bookmark?.collectionId || "unsorted"} (${res.commit.commitSha.slice(0, 7)})`);
+      upsertBookmarkInUi(res.bookmark, res.commit?.commitSha);
+      toast(`${res.updated ? "actualizado" : "guardado"} en ${res.bookmark?.collectionId || "unsorted"} (${res.commit.commitSha.slice(0, 7)})`);
       closeModal();
-      await syncState();
+      setLed("ok");
     } catch (err) {
       toast(`error: ${err.message}`);
       $("aSave").disabled = false;
@@ -937,7 +1002,7 @@ function bindEvents() {
   });
   $("btnNewCol").onclick = openNewColModal;
   $("btnConfig").onclick = openConfigModal;
-  $("btnSync").onclick = syncState;
+  $("btnSync").onclick = () => syncState(true);
   $("btnApiKey").onclick = () => openApiKeyModal();
   $("modalBackdrop").onclick = (e) => { if (e.target === $("modalBackdrop")) closeModal(); };
 
@@ -965,4 +1030,5 @@ function flushPendingShare() {
 
 startClock();
 bindEvents();
-syncState().finally(flushPendingShare);
+hydrateCachedState();
+syncState(false).finally(flushPendingShare);

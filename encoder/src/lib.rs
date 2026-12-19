@@ -143,7 +143,9 @@ pub fn build_schema_tasks(req: &AnalyzeRequest) -> BuiltSchema {
             }
         }
         if !labels.is_empty() {
-            tasks.push(SchemaTask::classification(TASK_COLLECTION, labels));
+            // Independent sigmoids per collection so unrelated content stays in `unsorted`
+            // instead of softmax forcing a false winner among existing collections.
+            tasks.push(SchemaTask::multi_label_classification(TASK_COLLECTION, labels));
         }
     }
 
@@ -199,7 +201,7 @@ pub fn map_span_output(
     req: &AnalyzeRequest,
     latency_ms: u128,
 ) -> AnalyzeResponse {
-    let col_threshold = req.collection_threshold.unwrap_or(0.35);
+    let col_threshold = req.collection_threshold.unwrap_or(0.50);
     let tag_threshold = req.tag_threshold.unwrap_or(0.35);
     let entity_threshold = req.entity_threshold.unwrap_or(0.45);
     let max_tags = req.max_tags.unwrap_or(5).clamp(1, 20);

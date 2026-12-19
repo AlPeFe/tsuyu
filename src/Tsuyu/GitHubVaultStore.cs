@@ -161,6 +161,7 @@ public sealed class GitHubVaultStore : IDisposable
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
         req.Headers.UserAgent.ParseAdd("tsuyu/1.0 (.NET 10)");
         req.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
+        req.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
 
         if (payload is not null)
         {
@@ -227,12 +228,13 @@ public sealed class GitHubVaultStore : IDisposable
         return meta;
     }
 
-    public async Task<(byte[]? Bytes, string? Sha)> ReadBinaryFileAsync(string path, CancellationToken ct = default)
+    public async Task<(byte[]? Bytes, string? Sha)> ReadBinaryFileAsync(string path, CancellationToken ct = default, string? gitRef = null)
     {
         var encoded = string.Join("/", path.TrimStart('/').Split('/').Select(Uri.EscapeDataString));
+        var refParam = string.IsNullOrWhiteSpace(gitRef) ? Branch : gitRef;
         try
         {
-            var data = (await RequestAsync(HttpMethod.Get, $"/repos/{Owner}/{Repo}/contents/{encoded}?ref={Uri.EscapeDataString(Branch)}", ct: ct))!.AsObject();
+            var data = (await RequestAsync(HttpMethod.Get, $"/repos/{Owner}/{Repo}/contents/{encoded}?ref={Uri.EscapeDataString(refParam)}", ct: ct))!.AsObject();
             var b64 = (data["content"]?.GetValue<string>() ?? "").Replace("\n", "").Replace("\r", "");
             return (Convert.FromBase64String(b64), data["sha"]?.GetValue<string>());
         }
@@ -242,21 +244,21 @@ public sealed class GitHubVaultStore : IDisposable
         }
     }
 
-    public async Task<(string? Content, string? Sha)> ReadTextFileAsync(string path, CancellationToken ct = default)
+    public async Task<(string? Content, string? Sha)> ReadTextFileAsync(string path, CancellationToken ct = default, string? gitRef = null)
     {
-        var (bytes, sha) = await ReadBinaryFileAsync(path, ct);
+        var (bytes, sha) = await ReadBinaryFileAsync(path, ct, gitRef);
         return bytes is null ? (null, null) : (Encoding.UTF8.GetString(bytes), sha);
     }
 
-    public async Task<T?> ReadJsonFileAsync<T>(string path, CancellationToken ct = default)
+    public async Task<T?> ReadJsonFileAsync<T>(string path, CancellationToken ct = default, string? gitRef = null)
     {
-        var (text, _) = await ReadTextFileAsync(path, ct);
+        var (text, _) = await ReadTextFileAsync(path, ct, gitRef);
         return text is null ? default : JsonSerializer.Deserialize<T>(text, JsonDefaults.Indented);
     }
 
-    public async Task<JsonObject?> ReadJsonObjectAsync(string path, CancellationToken ct = default)
+    public async Task<JsonObject?> ReadJsonObjectAsync(string path, CancellationToken ct = default, string? gitRef = null)
     {
-        var (text, _) = await ReadTextFileAsync(path, ct);
+        var (text, _) = await ReadTextFileAsync(path, ct, gitRef);
         return text is null ? null : JsonNode.Parse(text)?.AsObject();
     }
 
@@ -392,31 +394,40 @@ public sealed class GitHubVaultStore : IDisposable
         };
     }
 
+    public async Task<string> GetHeadShaAsync(CancellationToken ct = default)
+    {
+        var refNode = (await RequestAsync(HttpMethod.Get, $"/repos/{Owner}/{Repo}/git/ref/heads/{Uri.EscapeDataString(Branch)}", ct: ct))!.AsObject();
+        return refNode["object"]!["sha"]!.GetValue<string>();
+    }
+
     public async Task<JsonObject> PullStateAsync(CancellationToken ct = default)
     {
         var meta = await EnsurePrivateAsync(ct);
-        var refNode = (await RequestAsync(HttpMethod.Get, $"/repos/{Owner}/{Repo}/git/ref/heads/{Uri.EscapeDataString(Branch)}", ct: ct))!.AsObject();
-        var cfg = await GetConfigAsync(ct);
-        var cols = await GetCollectionsAsync(ct);
-        var filters = await GetFiltersAsync(ct);
-        var items = await GetIndexAsync(ct);
+        var headSha = await GetHeadShaAsync(ct);
+
+        // Read all vault state files in parallel pinned to the exact headSha (no branch-ref CDN staleness)
+        var cfgTask = GetConfigAsync(ct, headSha);
+        var colsTask = GetCollectionsAsync(ct, headSha);
+        var filtersTask = GetFiltersAsync(ct, headSha);
+        var itemsTask = GetIndexAsync(ct, headSha);
+        await Task.WhenAll(cfgTask, colsTask, filtersTask, itemsTask);
 
         return new JsonObject
         {
             ["repo"] = FullName,
             ["private"] = meta["private"]?.GetValue<bool>() ?? false,
             ["branch"] = Branch,
-            ["headSha"] = refNode["object"]!["sha"]!.GetValue<string>(),
-            ["config"] = cfg,
-            ["collections"] = JsonSerializer.SerializeToNode(cols, JsonDefaults.Indented),
-            ["filters"] = JsonSerializer.SerializeToNode(filters, JsonDefaults.Indented),
-            ["items"] = JsonSerializer.SerializeToNode(items, JsonDefaults.Indented),
+            ["headSha"] = headSha,
+            ["config"] = cfgTask.Result,
+            ["collections"] = JsonSerializer.SerializeToNode(colsTask.Result, JsonDefaults.Indented),
+            ["filters"] = JsonSerializer.SerializeToNode(filtersTask.Result, JsonDefaults.Indented),
+            ["items"] = JsonSerializer.SerializeToNode(itemsTask.Result, JsonDefaults.Indented),
         };
     }
 
-    public async Task<JsonObject> GetConfigAsync(CancellationToken ct = default)
+    public async Task<JsonObject> GetConfigAsync(CancellationToken ct = default, string? gitRef = null)
     {
-        var raw = await ReadJsonObjectAsync($"{ConfigDir}/config.json", ct);
+        var raw = await ReadJsonObjectAsync($"{ConfigDir}/config.json", ct, gitRef);
         return Models.DeepMerge(Models.DefaultConfig(), raw);
     }
 
@@ -429,11 +440,11 @@ public sealed class GitHubVaultStore : IDisposable
         }, message, ct);
     }
 
-    public async Task<List<CollectionItem>> GetCollectionsAsync(CancellationToken ct = default) =>
-        (await ReadJsonFileAsync<CollectionsDocument>($"{ConfigDir}/collections.json", ct))?.Collections ?? Models.DefaultCollections();
+    public async Task<List<CollectionItem>> GetCollectionsAsync(CancellationToken ct = default, string? gitRef = null) =>
+        (await ReadJsonFileAsync<CollectionsDocument>($"{ConfigDir}/collections.json", ct, gitRef))?.Collections ?? Models.DefaultCollections();
 
-    public async Task<List<SmartFilter>> GetFiltersAsync(CancellationToken ct = default) =>
-        (await ReadJsonFileAsync<FiltersDocument>($"{ConfigDir}/filters.json", ct))?.Filters ?? Models.DefaultFilters();
+    public async Task<List<SmartFilter>> GetFiltersAsync(CancellationToken ct = default, string? gitRef = null) =>
+        (await ReadJsonFileAsync<FiltersDocument>($"{ConfigDir}/filters.json", ct, gitRef))?.Filters ?? Models.DefaultFilters();
 
     public async Task<CommitResult> SaveCollectionsAsync(List<CollectionItem> collections, string message = "chore(collections): update collections", CancellationToken ct = default) =>
         await CommitFilesAsync(new Dictionary<string, string?>
@@ -441,8 +452,8 @@ public sealed class GitHubVaultStore : IDisposable
             [$"{ConfigDir}/collections.json"] = JsonSerializer.Serialize(new CollectionsDocument { Collections = collections }, JsonDefaults.Indented) + "\n",
         }, message, ct);
 
-    public async Task<List<BookmarkIndexEntry>> GetIndexAsync(CancellationToken ct = default) =>
-        (await ReadJsonFileAsync<IndexDocument>("bookmarks/index.json", ct))?.Items ?? [];
+    public async Task<List<BookmarkIndexEntry>> GetIndexAsync(CancellationToken ct = default, string? gitRef = null) =>
+        (await ReadJsonFileAsync<IndexDocument>("bookmarks/index.json", ct, gitRef))?.Items ?? [];
 
     public Task<Bookmark?> GetBookmarkAsync(string id, CancellationToken ct = default) =>
         ReadJsonFileAsync<Bookmark>($"bookmarks/items/{id}.json", ct);
@@ -461,7 +472,9 @@ public sealed class GitHubVaultStore : IDisposable
         string? message = null,
         CancellationToken ct = default)
     {
-        var index = await GetIndexAsync(ct);
+        string? headSha = null;
+        try { headSha = await GetHeadShaAsync(ct); } catch { }
+        var index = await GetIndexAsync(ct, headSha);
         var byId = index.ToDictionary(i => i.Id, i => i);
         var files = new Dictionary<string, string?>();
         Dictionary<string, byte[]>? binFiles = null;
@@ -508,7 +521,9 @@ public sealed class GitHubVaultStore : IDisposable
             return await SaveBookmarksAsync([bm], message: $"bookmark: move {id} to trash", ct: ct);
         }
 
-        var index = (await GetIndexAsync(ct)).Where(i => i.Id != id).ToList();
+        string? headSha = null;
+        try { headSha = await GetHeadShaAsync(ct); } catch { }
+        var index = (await GetIndexAsync(ct, headSha)).Where(i => i.Id != id).ToList();
         var files = new Dictionary<string, string?>
         {
             [$"bookmarks/items/{id}.json"] = null,
