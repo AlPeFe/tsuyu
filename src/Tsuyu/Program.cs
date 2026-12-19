@@ -24,7 +24,7 @@ public static class CliApp
     {
         "json", "create-private", "favorite", "snapshot", "auto-organize", "no-fetch",
         "trash", "include-trashed", "include-snapshot", "restore", "permanent",
-        "dry-run", "check-links", "dedupe", "help", "h",
+        "dry-run", "check-links", "dedupe", "recursive", "apply", "overwrite", "help", "h",
     };
 
     private static ParsedArgs Parse(string[] rawArgs)
@@ -372,19 +372,117 @@ public static class CliApp
 
                 case "import":
                 {
-                    var file = p.Positionals.ElementAtOrDefault(1) ?? throw new TsuyuException("Uso: tsuyu import <archivo>");
-                    var content = await File.ReadAllTextAsync(file);
-                    var ext = Path.GetExtension(file).ToLowerInvariant();
-                    List<Bookmark> bms = ext switch
+                    var target = p.Positionals.ElementAtOrDefault(1) ?? throw new TsuyuException("Uso: tsuyu import <archivo|carpeta> [--recursive] [--auto-organize] [--dry-run]");
+                    bool dryRun = p.HasFlag("dry-run");
+                    bool autoOrg = p.HasFlag("auto-organize");
+
+                    List<Bookmark> bms;
+                    string fmtLabel;
+                    HashSet<string>? knownCols = null;
+                    GitHubVaultStore? store = dryRun ? null : OpenStore(p);
+                    try
                     {
-                        ".csv" => Models.ParseRaindropCsv(content),
-                        ".html" or ".htm" => Models.ParseNetscapeHtml(content),
-                        _ => throw new TsuyuException("Usa .csv (Raindrop) o .html (Netscape)"),
-                    };
-                    using var store = OpenStore(p);
-                    var commit = await store.SaveBookmarksAsync(bms, message: $"import: {bms.Count} bookmarks from {Path.GetFileName(file)}");
-                    Out(new { imported = bms.Count, commit }, asJson, $"OK  importados {bms.Count} marcadores");
-                    return 0;
+                        if (store is not null)
+                            knownCols = (await store.GetCollectionsAsync()).Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                        if (Directory.Exists(target))
+                        {
+                            fmtLabel = "Directory";
+                            var items = await UniversalImporter.ImportFromDirectoryAsync(target, recursive: p.HasFlag("recursive"));
+                            bms = items.Select(i => Models.FromImportedItem(i, knownCols)).ToList();
+                        }
+                        else if (File.Exists(target))
+                        {
+                            var content = await File.ReadAllTextAsync(target);
+                            var ext = Path.GetExtension(target).ToLowerInvariant();
+                            if (ext == ".csv")
+                            {
+                                fmtLabel = "RaindropCsv";
+                                bms = Models.ParseRaindropCsv(content);
+                            }
+                            else
+                            {
+                                var fmt = UniversalImporter.DetectFormat(Path.GetFileName(target), content);
+                                if (fmt == ImportFormat.Unknown)
+                                    throw new TsuyuException("Formato no reconocido. Soportados: .csv (Raindrop), .html (navegador), JSON de Instagram/TikTok/X/Tsuyu, .txt TikTok, .md notas o carpeta.");
+                                fmtLabel = fmt.ToString();
+                                var items = UniversalImporter.ParseAuto(Path.GetFileName(target), content);
+                                bms = items.Select(i => Models.FromImportedItem(i, knownCols)).ToList();
+                            }
+                        }
+                        else
+                        {
+                            throw new TsuyuException($"Ruta no encontrada: {target}");
+                        }
+
+                        if (autoOrg && store is not null && bms.Count > 0)
+                        {
+                            var cfg = await store.GetConfigAsync();
+                            var cols = await store.GetCollectionsAsync();
+                            var allTags = (await store.GetIndexAsync()).SelectMany(i => i.Tags).Distinct().ToList();
+                            foreach (var bm in bms)
+                            {
+                                var sugg = await AgentEngine.OrganizeBookmarkAsync(bm, cols, allTags, cfg);
+                                AgentEngine.ApplyOrganize(bm, sugg);
+                            }
+                        }
+
+                        if (dryRun)
+                        {
+                            Out(new { format = fmtLabel, count = bms.Count, dryRun = true, preview = bms.Take(25) }, asJson,
+                                $"DRY-RUN  formato={fmtLabel}  detectados={bms.Count}");
+                            return 0;
+                        }
+
+                        var commit = bms.Count > 0
+                            ? await store!.SaveBookmarksAsync(bms, message: $"import({fmtLabel}): {bms.Count} items from {Path.GetFileName(target)}")
+                            : null;
+                        Out(new { imported = bms.Count, format = fmtLabel, commit }, asJson, $"OK  importados {bms.Count} elementos ({fmtLabel})");
+                        return 0;
+                    }
+                    finally
+                    {
+                        store?.Dispose();
+                    }
+                }
+
+                case "files":
+                {
+                    var sub = p.Positionals.ElementAtOrDefault(1)?.ToLowerInvariant() ?? "";
+                    var target = p.Positionals.ElementAtOrDefault(2) ?? throw new TsuyuException("Uso: tsuyu files classify <archivo|carpeta> [--recursive] | tsuyu files organize <carpeta> [--recursive] [--apply] [--overwrite]");
+                    if (sub == "classify")
+                    {
+                        if (File.Exists(target))
+                        {
+                            var res = await FileClassifier.ClassifyAsync(target);
+                            Out(res, asJson, $"{res.FileName}  label={res.Label}  group={res.Group}  type={res.TsuyuType}  col={res.SuggestedCollection}  engine={res.Engine}");
+                            return 0;
+                        }
+                        if (Directory.Exists(target))
+                        {
+                            var opt = p.HasFlag("recursive") ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
+                            var files = Directory.EnumerateFiles(target, "*", opt).OrderBy(x => x, StringComparer.Ordinal).ToList();
+                            var results = await FileClassifier.ClassifyBatchAsync(files);
+                            Out(results, asJson, string.Join("\n", results.Select(r => $"{r.Label,-14} {r.TsuyuType,-10} {r.SuggestedCollection,-10} {r.FileName}")));
+                            return 0;
+                        }
+                        throw new TsuyuException($"Ruta no encontrada: {target}");
+                    }
+                    if (sub == "organize")
+                    {
+                        if (!Directory.Exists(target)) throw new TsuyuException($"Carpeta no encontrada: {target}");
+                        var plan = FileClassifier.OrganizeDirectoryPlan(target, recursive: p.HasFlag("recursive"));
+                        if (p.HasFlag("apply"))
+                        {
+                            var applied = FileClassifier.ApplyDirectoryOrganization(plan, overwrite: p.HasFlag("overwrite"));
+                            Out(applied, asJson, $"OK  movidos={applied.MovedCount}  omitidos={applied.SkippedCount}  errores={applied.Errors.Count}");
+                            return 0;
+                        }
+                        var lines = plan.Entries.Select(e => $"{e.Classification.Label,-12} {Path.GetFileName(e.SourcePath)} -> {e.Subfolder}/{Path.GetFileName(e.TargetPath)}");
+                        Out(plan, asJson, $"PLAN (dry-run, usa --apply para mover)  total={plan.Entries.Count}\n" + string.Join("\n", lines));
+                        return 0;
+                    }
+                    throw new TsuyuException("Uso: tsuyu files classify|organize <ruta> [--recursive] [--apply]");
                 }
 
                 case "export":
@@ -498,7 +596,9 @@ public static class CliApp
               get|update|delete|highlight            Gestiona marcadores y destacados
               collections list|create|delete         Gestiona colecciones en GitHub
               tags list|rename                       Gestiona etiquetas
-              import <file> | export --format ...    Importa/exporta (CSV, HTML, JSON, Markdown)
+              import <file|dir> [--dry-run]          Importa (HTML, IG, TikTok, X, CSV, MD, carpetas)
+              files classify|organize <ruta>         Clasifica/ordena ficheros por tipología (Magika)
+              export --format json|html|md           Exporta el vault
               agent triage|audit|digest|ask|rules    Flujos agénticos sobre el vault
             """);
     }
