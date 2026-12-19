@@ -346,9 +346,10 @@ function renderSidebar() {
     { id: "trash", code: "DEL", label: "Papelera", count: trashed.length },
   ];
 
+  const hasActiveFilter = Boolean(state.query.trim());
   $("systemNav").innerHTML = sys
     .map(
-      (s) => `<button class="nav-btn ${state.activeView === s.id ? "active" : ""}" data-view="${s.id}" ${s.dropCol ? `data-drop-col="${s.dropCol}"` : ""}>
+      (s) => `<button class="nav-btn ${state.activeView === s.id && !(s.id === "all" && hasActiveFilter) ? "active" : ""}" data-view="${s.id}" ${s.dropCol ? `data-drop-col="${s.dropCol}"` : ""}>
         <span class="pill">${s.code}</span>
         <span class="nav-label">${esc(s.label)}</span>
         <span class="nav-count">${s.count}</span>
@@ -390,14 +391,28 @@ function renderSidebar() {
         .join("")
     : `<div style="font-size:11.5px;color:var(--muted);padding:4px 8px">sin colecciones</div>`;
 
+  const filterPillFor = (f) => {
+    const q = (f.query || "").toLowerCase();
+    const tag = (f.tag || "").toUpperCase();
+    if (q.includes("type:video") || tag === "VID") return "pill-coral";
+    if (q.includes("type:article") || tag === "ART") return "pill-sky";
+    if (q.includes("type:note") || tag === "NOT") return "pill-amber";
+    if (q.includes("type:image") || tag === "IMG") return "pill-violet";
+    if (q.includes("type:document") || tag === "DOC") return "pill-teal";
+    return "pill-lime";
+  };
+
   const visibleFilters = (state.filters || []).filter(
     (f) => !/\b(is:untagged|has:highlights|tag:)\b/i.test(f.query || "")
   );
+  if (!visibleFilters.some((f) => (f.query || "").trim().toLowerCase() === "type:note")) {
+    visibleFilters.push({ id: "flt-notes", name: "Notas", query: "type:note", tag: "NOT" });
+  }
   if ($("filtersSection")) $("filtersSection").hidden = visibleFilters.length === 0;
   $("filtersNav").innerHTML = visibleFilters
     .map(
       (f) => `<button class="nav-btn ${state.query.trim() === (f.query || "").trim() ? "active" : ""}" data-fq="${esc(f.query)}">
-        <span class="pill">${esc(f.tag || "FLT")}</span>
+        <span class="pill ${filterPillFor(f)}">${esc(f.tag || "FLT")}</span>
         <span class="nav-label">${esc(f.name)}</span>
       </button>`
     )
@@ -432,7 +447,7 @@ function thumbUrlFor(item) {
 
 function renderThumbHtml(item) {
   const src = thumbUrlFor(item);
-  const shortDom = (item.domain || "web").split(".")[0].slice(0, 8);
+  const shortDom = item.type === "note" ? "NOTA" : (item.domain || "web").split(".")[0].slice(0, 8);
   const fallback = `<div class="bm-thumb-fallback">${item.favicon ? `<img src="${esc(item.favicon)}" alt="" onerror="this.remove()" />` : ""}<span>${esc(shortDom)}</span></div>`;
   if (!src) return `<div class="bm-thumb">${fallback}</div>`;
   return `<div class="bm-thumb">${fallback}<img class="bm-cover" src="${esc(src)}" alt="" loading="lazy" onerror="this.remove()" /></div>`;
@@ -658,8 +673,8 @@ function openApiKeyModal(notice = "") {
       <label>Clave API</label>
       <input id="kVal" class="input" type="password" value="${esc(getApiKey())}" placeholder="deja vacío si no hay clave configurada" />
     </div>
-    <div class="row" style="justify-content:flex-end">
-      <button id="mSave" class="key key-accent" style="flex:0">guardar y conectar</button>
+    <div class="row-end">
+      <button id="mSave" class="key key-accent">guardar y conectar</button>
     </div>
   `);
   $("mX").onclick = closeModal;
@@ -825,7 +840,7 @@ function openAddModal(prefill = null) {
     <div class="modal-hdr"><h2>${isShare ? "guardar compartido" : isNoteMode ? "nueva nota" : "nuevo marcador o nota"}</h2><button id="mX" class="key key-sm">x</button></div>
     ${isNoteMode ? "" : `<div class="field">
       <label>url (déjalo vacío para guardar una nota)</label>
-      <div class="row"><input id="aUrl" class="input" value="${esc(data.url || "")}" placeholder="https://…" autofocus /><button id="aFetch" class="key key-sm" style="flex:0">leer</button></div>
+      <div class="row"><input id="aUrl" class="input" value="${esc(data.url || "")}" placeholder="https://…" autofocus /><button id="aFetch" class="key key-sm" style="flex:0 0 auto">leer</button></div>
     </div>`}
     ${isNoteMode ? `<div class="field"><label>título (opcional)</label><input id="aTitle" class="input" value="${esc(data.title || "")}" placeholder="título de la nota…" /></div>` : ""}
     <div class="field"><label>${isNoteMode ? "nota" : "nota / comentario rápido"}</label><textarea id="aNote" class="textarea" style="min-height:${isNoteMode ? "110px" : "64px"}" placeholder="${isNoteMode ? "escribe tu nota…" : "escribe una nota o contexto opcional…"}" ${isNoteMode ? "autofocus" : ""}>${esc(data.note || "")}</textarea></div>
@@ -839,8 +854,8 @@ function openAddModal(prefill = null) {
         <label class="check-label"><input id="aSnap" type="checkbox" ${data.url ? "checked" : ""} /> copia markdown</label>
       </div>
     </details>`}
-    <div class="row" style="justify-content:flex-end">
-      <button id="aSave" class="key key-accent" style="flex:0">guardar</button>
+    <div class="row-end">
+      <button id="aSave" class="key key-accent">guardar</button>
     </div>
   `);
   $("mX").onclick = closeModal;
@@ -897,7 +912,7 @@ function openNewColModal() {
     </div>
     <div class="field"><label>pill de color</label><select id="cPill" class="select">${pills.map((p) => `<option value="${p}">${p}</option>`).join("")}</select></div>
     <div class="field"><label>descripción (opcional)</label><input id="cDesc" class="input" placeholder="Cocina, platos, ingredientes, cenas…" /></div>
-    <div class="row" style="justify-content:flex-end"><button id="cSave" class="key key-accent" style="flex:0">crear</button></div>
+    <div class="row-end"><button id="cSave" class="key key-accent">crear</button></div>
   `);
   $("mX").onclick = closeModal;
   $("cSave").onclick = () => withButtonBusy($("cSave"), "creando…", async () => {
@@ -919,11 +934,14 @@ function openConfigModal() {
   const c = state.config;
   openModal(`
     <div class="modal-hdr"><h2>configuración</h2><button id="mX" class="key key-sm">x</button></div>
-    <div class="row">
-      <div class="field"><label>tema</label><select id="cfgTheme" class="select"><option value="light" ${c.ui?.theme !== "dark" ? "selected" : ""}>putty (claro)</option><option value="dark" ${c.ui?.theme === "dark" ? "selected" : ""}>charcoal (oscuro)</option></select></div>
-      <div class="field"><label>dns público (extensión / móvil)</label><input id="cfgDns" class="input" value="${esc(c.extension?.serverUrl || location.origin)}" /></div>
+    <div class="field">
+      <label>tema</label>
+      <select id="cfgTheme" class="select">
+        <option value="light" ${c.ui?.theme !== "dark" ? "selected" : ""}>putty (claro)</option>
+        <option value="dark" ${c.ui?.theme === "dark" ? "selected" : ""}>charcoal (oscuro)</option>
+      </select>
     </div>
-    <div class="row" style="justify-content:flex-end"><button id="cfgSave" class="key key-accent key-sm" style="flex:0">guardar ajustes</button></div>
+    <div class="row-end"><button id="cfgSave" class="key key-accent key-sm">guardar ajustes</button></div>
 
     <div class="config-section">
       <h3>importar</h3>
@@ -931,9 +949,9 @@ function openConfigModal() {
         <label>favoritos navegador (.html), instagram/tiktok/x (.json/.js/.txt), notas (.md) o raindrop (.csv)</label>
         <input id="impF" type="file" accept=".html,.htm,.json,.js,.csv,.txt,.md" class="input" />
       </div>
-      <div class="row" style="align-items:center;justify-content:space-between">
-        <label style="font-size:12px"><input id="impAuto" type="checkbox" checked /> clasificar automáticamente al importar</label>
-        <button id="impGo" class="key key-accent key-sm" style="flex:0">importar</button>
+      <div class="row-between">
+        <label class="check-label"><input id="impAuto" type="checkbox" checked /> clasificar automáticamente al importar</label>
+        <button id="impGo" class="key key-accent key-sm">importar</button>
       </div>
     </div>
 
@@ -949,7 +967,6 @@ function openConfigModal() {
   $("mX").onclick = closeModal;
   $("cfgSave").onclick = () => withButtonBusy($("cfgSave"), "guardando…", async () => {
     state.config.ui = { ...(state.config.ui || {}), theme: $("cfgTheme").value };
-    state.config.extension = { ...(state.config.extension || {}), serverUrl: $("cfgDns").value.trim() };
     await api("/api/config?async=true", { method: "PUT", body: state.config, label: "guardando…" });
     applyThemeAndUi();
     toast("configuración guardada");
@@ -1015,6 +1032,8 @@ function closeMobileSidebar() {
 
 function switchView(viewId) {
   state.activeView = viewId;
+  state.query = "";
+  if ($("searchInput")) $("searchInput").value = "";
   closeMobileSidebar();
   if (state.selected && !filterItems().some((x) => x.id === state.selected.id)) {
     closeInspector();
@@ -1104,6 +1123,7 @@ function bindEvents() {
     openInspector(card.dataset.id);
   };
 
+  if ($("btnNewNote")) $("btnNewNote").onclick = () => { closePopovers(); openAddModal({ mode: "note", url: "", note: "" }); };
   $("btnAdd").onclick = (e) => { e.stopPropagation(); openQuickPopover(); };
   $("btnAddMenu").onclick = (e) => {
     e.stopPropagation();
