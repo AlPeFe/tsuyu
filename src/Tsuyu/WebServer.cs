@@ -127,18 +127,57 @@ public static class WebServer
             });
         });
 
+        // ---- In-memory vault cache + serialized write lock (instant reloads, zero race-condition dupes) ----
+        var vaultLock = new SemaphoreSlim(1, 1);
+        JsonObject? cachedState = null;
+        DateTimeOffset cachedStateAt = DateTimeOffset.MinValue;
+        var cacheTtl = TimeSpan.FromMinutes(5);
+
+        async Task<JsonObject> GetOrLoadStateAsync(bool forceRefresh, CancellationToken ct)
+        {
+            if (!forceRefresh && cachedState is not null && (DateTimeOffset.UtcNow - cachedStateAt) < cacheTtl)
+                return cachedState;
+
+            await vaultLock.WaitAsync(ct);
+            try
+            {
+                if (!forceRefresh && cachedState is not null && (DateTimeOffset.UtcNow - cachedStateAt) < cacheTtl)
+                    return cachedState;
+                using var store = OpenStore();
+                cachedState = await store.PullStateAsync(ct);
+                cachedStateAt = DateTimeOffset.UtcNow;
+                return cachedState;
+            }
+            finally { vaultLock.Release(); }
+        }
+
+        void UpdateCachedItems(IEnumerable<Bookmark> saved, string? newHeadSha, string? removePermanentId = null)
+        {
+            if (cachedState is null) return;
+            if (!string.IsNullOrEmpty(newHeadSha)) cachedState["headSha"] = newHeadSha;
+            var current = cachedState["items"] is JsonArray arr
+                ? JsonSerializer.Deserialize<List<BookmarkIndexEntry>>(arr.ToJsonString(), JsonDefaults.Indented) ?? []
+                : new List<BookmarkIndexEntry>();
+            var byId = current.ToDictionary(i => i.Id, i => i);
+            if (!string.IsNullOrEmpty(removePermanentId)) byId.Remove(removePermanentId);
+            foreach (var bm in saved) byId[bm.Id] = Models.ToIndexEntry(bm);
+            var sorted = byId.Values.OrderByDescending(x => x.Created, StringComparer.Ordinal).ToList();
+            cachedState["items"] = JsonSerializer.SerializeToNode(sorted, JsonDefaults.Indented);
+            cachedStateAt = DateTimeOffset.UtcNow;
+        }
+
+        void InvalidateCache() { cachedState = null; cachedStateAt = DateTimeOffset.MinValue; }
+
         // ---- Full Vault State ----
         app.MapGet("/api/state", (CancellationToken ct) => HandleApiAsync(async () =>
         {
-            using var store = OpenStore();
-            var state = await store.PullStateAsync(ct);
+            var state = await GetOrLoadStateAsync(forceRefresh: false, ct);
             return Results.Content(state.ToJsonString(JsonDefaults.Compact), "application/json");
         }));
 
         app.MapPost("/api/sync", (CancellationToken ct) => HandleApiAsync(async () =>
         {
-            using var store = OpenStore();
-            var state = await store.PullStateAsync(ct);
+            var state = await GetOrLoadStateAsync(forceRefresh: true, ct);
             return Results.Content(state.ToJsonString(JsonDefaults.Compact), "application/json");
         }));
 
@@ -169,16 +208,26 @@ public static class WebServer
             bool saveSnapshot = body["saveSnapshot"]?.GetValue<bool>() ?? false;
             bool fetchMeta = body["fetchMetadata"]?.GetValue<bool>() ?? false;
 
-            using var store = OpenStore();
-            var index = await store.GetIndexAsync(ct);
             var normUrl = Models.NormalizeUrl(rawUrl);
-            var existingEntry = !string.IsNullOrEmpty(normUrl)
-                ? index.FirstOrDefault(i => !i.Trashed && !string.IsNullOrEmpty(i.Url) && Models.NormalizeUrl(i.Url).Equals(normUrl, StringComparison.OrdinalIgnoreCase))
-                : null;
 
+            // Fetch metadata & thumbnails BEFORE acquiring the vault write lock
             PageMetadata? meta = null;
             if (!string.IsNullOrEmpty(normUrl) && (fetchMeta || (saveSnapshot && string.IsNullOrWhiteSpace(body["snapshotMarkdown"]?.GetValue<string>()))))
                 meta = await MetadataFetcher.FetchAsync(normUrl, saveSnapshot, ct);
+
+            await vaultLock.WaitAsync(ct);
+            try
+            {
+            using var store = OpenStore();
+            var currentState = cachedState ?? await store.PullStateAsync(ct);
+            cachedState = currentState;
+            cachedStateAt = DateTimeOffset.UtcNow;
+            var index = currentState["items"] is JsonArray idxArr
+                ? JsonSerializer.Deserialize<List<BookmarkIndexEntry>>(idxArr.ToJsonString(), JsonDefaults.Indented) ?? []
+                : await store.GetIndexAsync(ct);
+            var existingEntry = !string.IsNullOrEmpty(normUrl)
+                ? index.FirstOrDefault(i => !i.Trashed && !string.IsNullOrEmpty(i.Url) && Models.NormalizeUrl(i.Url).Equals(normUrl, StringComparison.OrdinalIgnoreCase))
+                : null;
 
             Bookmark bm;
             bool updatedExisting = false;
@@ -248,8 +297,10 @@ public static class WebServer
 
             if (autoOrganize)
             {
-                var cfg = await store.GetConfigAsync(ct);
-                var cols = await store.GetCollectionsAsync(ct);
+                var cfg = currentState["config"] as JsonObject ?? await store.GetConfigAsync(ct);
+                var cols = currentState["collections"] is JsonArray colArr
+                    ? JsonSerializer.Deserialize<List<CollectionItem>>(colArr.ToJsonString(), JsonDefaults.Indented) ?? []
+                    : await store.GetCollectionsAsync(ct);
                 var allTags = index.SelectMany(i => i.Tags).Distinct().ToList();
                 var sugg = await AgentEngine.OrganizeBookmarkAsync(bm, cols, allTags, cfg, ct);
                 AgentEngine.ApplyOrganize(bm, sugg);
@@ -283,6 +334,7 @@ public static class WebServer
             var actor = body["source"]?.GetValue<string>() ?? "api";
             var commit = await store.SaveBookmarksAsync([bm], snapshots: snapshots, thumbnails: thumbnails,
                 message: $"{actor}: save {(bm.Title.Length > 55 ? bm.Title[..55] : bm.Title)}", ct: ct);
+            UpdateCachedItems([bm], commit.CommitSha);
 
             var respNode = new JsonObject
             {
@@ -291,6 +343,8 @@ public static class WebServer
                 ["updated"] = updatedExisting,
             };
             return Results.Content(respNode.ToJsonString(JsonDefaults.Compact), "application/json");
+            }
+            finally { vaultLock.Release(); }
         }));
 
         app.MapPut("/api/bookmarks/{id}", async (string id, HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
@@ -322,6 +376,7 @@ public static class WebServer
                 bm.Highlights = JsonSerializer.Deserialize<List<BookmarkHighlight>>(ha.ToJsonString(), JsonDefaults.Indented) ?? [];
 
             var commit = await store.SaveBookmarksAsync([bm], message: $"bookmark: update {bm.Id}", ct: ct);
+            UpdateCachedItems([bm], commit.CommitSha);
             var resp = new JsonObject
             {
                 ["bookmark"] = JsonSerializer.SerializeToNode(bm, JsonDefaults.Indented),
@@ -369,9 +424,16 @@ public static class WebServer
 
         app.MapDelete("/api/bookmarks/{id}", (string id, bool? permanent, CancellationToken ct) => HandleApiAsync(async () =>
         {
-            using var store = OpenStore();
-            var commit = await store.DeleteBookmarkAsync(id, permanent == true, ct);
-            return Results.Ok(new { id, permanent = permanent == true, commit });
+            await vaultLock.WaitAsync(ct);
+            try
+            {
+                using var store = OpenStore();
+                var commit = await store.DeleteBookmarkAsync(id, permanent == true, ct);
+                if (permanent == true) UpdateCachedItems([], commit.CommitSha, removePermanentId: id);
+                else InvalidateCache();
+                return Results.Ok(new { id, permanent = permanent == true, commit });
+            }
+            finally { vaultLock.Release(); }
         }));
 
         app.MapPost("/api/bookmarks/bulk", async (HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
@@ -402,6 +464,7 @@ public static class WebServer
                 list.Add(bm);
             }
             var commit = list.Count > 0 ? await store.SaveBookmarksAsync(list, message: $"bulk({action}): {list.Count} bookmarks", ct: ct) : null;
+            if (commit is not null) UpdateCachedItems(list, commit.CommitSha);
             return Results.Ok(new { updated = list.Count, commit });
         }));
 
@@ -454,6 +517,7 @@ public static class WebServer
             var commit = bms.Count > 0
                 ? await store.SaveBookmarksAsync(bms, message: $"import({detectedFormat}): {bms.Count} items from {Path.GetFileName(filename)}", ct: ct)
                 : null;
+            if (commit is not null) UpdateCachedItems(bms, commit.CommitSha);
             return Results.Ok(new { imported = bms.Count, format = detectedFormat, commit });
         }));
 
@@ -506,6 +570,12 @@ public static class WebServer
                       ?? throw new TsuyuException("Config JSON inválida");
             using var store = OpenStore();
             var commit = await store.SaveConfigAsync(cfg, "chore(config): update via tsuyu API", ct);
+            if (cachedState is not null)
+            {
+                cachedState["config"] = Models.DeepMerge(Models.DefaultConfig(), cfg);
+                cachedState["headSha"] = commit.CommitSha;
+                cachedStateAt = DateTimeOffset.UtcNow;
+            }
             return Results.Ok(new { commit });
         }));
 
@@ -518,6 +588,12 @@ public static class WebServer
             if (string.IsNullOrWhiteSpace(col.Id)) col.Id = Models.GenerateId("col");
             cols.Add(col);
             var commit = await store.SaveCollectionsAsync(cols, $"collection: create {col.Id}", ct);
+            if (cachedState is not null)
+            {
+                cachedState["collections"] = JsonSerializer.SerializeToNode(cols, JsonDefaults.Indented);
+                cachedState["headSha"] = commit.CommitSha;
+                cachedStateAt = DateTimeOffset.UtcNow;
+            }
             return Results.Ok(new { collection = col, commit });
         }));
 
@@ -546,6 +622,7 @@ public static class WebServer
                 : new JsonObject();
             using var store = OpenStore();
             var res = await AgentEngine.TriageUnsortedAsync(store, body["dryRun"]?.GetValue<bool>() ?? false, body["limit"]?.GetValue<int>() ?? 50, ct);
+            if (body["dryRun"]?.GetValue<bool>() != true) InvalidateCache();
             return Results.Content(res.ToJsonString(JsonDefaults.Compact), "application/json");
         }));
 
@@ -556,6 +633,7 @@ public static class WebServer
                 : new JsonObject();
             using var store = OpenStore();
             var res = await AgentEngine.AuditVaultAsync(store, body["checkLinks"]?.GetValue<bool>() ?? false, body["dedupe"]?.GetValue<bool>() ?? false, ct);
+            if (body["dedupe"]?.GetValue<bool>() == true) InvalidateCache();
             return Results.Content(res.ToJsonString(JsonDefaults.Compact), "application/json");
         }));
 
