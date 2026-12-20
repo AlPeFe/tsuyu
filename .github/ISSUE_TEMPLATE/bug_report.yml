@@ -1,0 +1,47 @@
+name: Reportar un fallo
+description: Informa de un comportamiento inesperado en el servidor, la interfaz web, el encoder o la extensión.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Componente afectado
+      options:
+        - Servidor .NET (src/Tsuyu)
+        - Interfaz web / PWA (web/)
+        - Encoder Rust + ONNX (encoder/)
+        - Extensión Firefox (firefox-extension/)
+        - Wiki / documentación (landing/)
+        - Docker / despliegue
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Qué ocurre
+      description: Describe claramente el problema y qué esperabas que pasara.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducirlo
+      placeholder: |
+        1. Abrir ...
+        2. Hacer clic en ...
+        3. Observar el error ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Entorno
+      placeholder: |
+        - Modo de almacenamiento: local / github
+        - Despliegue: Docker Compose / binario local
+        - Navegador / SO:
+        - Salida relevante de `GET /api/health` o logs del contenedor:
