@@ -300,12 +300,11 @@ button:disabled {
 }
 
 .col-row .nav-btn {
-  padding-right: 26px;
+  padding-right: 46px;
 }
 
-.col-del {
+.col-act {
   position: absolute;
-  right: 6px;
   top: 50%;
   transform: translateY(-50%);
   width: 18px;
@@ -324,9 +323,23 @@ button:disabled {
   transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
 
-.col-row:hover .col-del,
-.col-del:focus-visible {
+.col-edit {
+  right: 26px;
+  font-size: 11px;
+}
+
+.col-del {
+  right: 6px;
+}
+
+.col-row:hover .col-act,
+.col-act:focus-visible {
   opacity: 1;
+}
+
+.col-edit:hover {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
 }
 
 .col-del:hover {
@@ -335,7 +348,7 @@ button:disabled {
 }
 
 @media (hover: none) {
-  .col-del { opacity: 0.7; }
+  .col-act { opacity: 0.7; }
 }
 
 .sidebar-foot {

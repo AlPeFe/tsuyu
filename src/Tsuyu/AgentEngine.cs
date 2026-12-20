@@ -18,6 +18,14 @@ public sealed record OrganizeSuggestion(
 
 public static class AgentEngine
 {
+    private static readonly HttpClient EncoderHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(10),
+    };
+
     private static readonly Dictionary<string, (string[] Keywords, string[] Domains)> BuiltinSignals = new()
     {
         ["ai"] = (
@@ -403,17 +411,17 @@ public static class AgentEngine
 
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{encoderBaseUrl.TrimEnd('/')}/analyze");
             req.Content = new StringContent(JsonSerializer.Serialize(new
             {
                 text,
                 collections = collections.Select(c => new { id = c.Id, title = c.Title, description = c.Description }),
-                existingTags = existingTags.Take(40),
+                // Omit existingTags so gliner2-rs skips TASK_TAGS (~30-40% faster CPU inference)
+                existingTags = Array.Empty<string>(),
                 maxTags,
             }), Encoding.UTF8, "application/json");
 
-            using var resp = await http.SendAsync(req, ct);
+            using var resp = await EncoderHttp.SendAsync(req, ct);
             if (!resp.IsSuccessStatusCode) return null;
             var body = await resp.Content.ReadAsStringAsync(ct);
             return ParseEncoderResponse(body, bm, heuristicFallback, collections, maxTags);

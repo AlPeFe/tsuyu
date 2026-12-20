@@ -300,7 +300,11 @@ public sealed class LocalVaultStore : IVaultStore
             ResolvePath("bookmarks/index.json"),
             JsonSerializer.Serialize(new IndexDocument { UpdatedAt = Models.NowIso(), Items = index }, JsonDefaults.Indented) + "\n");
 
-        foreach (var rel in new[] { $"bookmarks/items/{Path.GetFileName(id)}.json", bm.SnapshotPath, bm.ThumbnailPath })
+        var pathsToDelete = new List<string?> { $"bookmarks/items/{Path.GetFileName(id)}.json", bm.SnapshotPath, bm.ThumbnailPath };
+        foreach (var att in Models.ExtractAttachmentFilenames(bm.Note))
+            pathsToDelete.Add($"attachments/{att}");
+
+        foreach (var rel in pathsToDelete)
         {
             if (string.IsNullOrWhiteSpace(rel)) continue;
             var p = ResolvePath(rel);

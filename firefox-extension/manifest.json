@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "tsuyu — archivo personal",
   "short_name": "tsuyu",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Guarda enlaces, vídeos sociales, notas con imágenes y páginas directamente en tu servidor tsuyu (local o GitHub privado).",
   "browser_specific_settings": {
     "gecko": {
