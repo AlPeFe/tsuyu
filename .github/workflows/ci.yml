@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  dotnet:
+    name: .NET 10 Build & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Verify zero external NuGet packages in src/Tsuyu
+        run: |
+          if grep -q '<PackageReference' src/Tsuyu/Tsuyu.csproj; then
+            echo "Error: src/Tsuyu must keep zero external PackageReference entries."
+            exit 1
+          fi
+
+      - name: Build (Release)
+        run: dotnet build Tsuyu.sln -c Release
+
+      - name: Test
+        run: dotnet test Tsuyu.sln -c Release --no-build --verbosity minimal
+
+  encoder:
+    name: Rust Encoder Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: encoder
+
+      - name: Check encoder crate
+        working-directory: encoder
+        run: cargo check --locked
+
+  landing:
+    name: Wiki Assets Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify landing assets and screenshots exist
+        run: |
+          test -f landing/index.html
+          test -f landing/styles.css
+          test -f landing/tokens.css
+          test -f landing/icons/matrix-3x3.svg
+          for img in shot-cards.png shot-detail.png shot-moodboard.png shot-wizard.png; do
+            test -s "landing/shots/$img"
+          done

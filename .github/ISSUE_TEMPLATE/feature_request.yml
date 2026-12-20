@@ -1,0 +1,26 @@
+name: Proponer una mejora
+description: Sugiere una nueva funcionalidad o mejora para Tsuyu.
+title: "[feat] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema o necesidad
+      description: ¿Qué flujo de trabajo quieres resolver o mejorar?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Propuesta
+      description: Describe cómo te gustaría que funcionase.
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notas adicionales o capturas
+      description: Referencias, alternativas consideradas o contexto extra.
