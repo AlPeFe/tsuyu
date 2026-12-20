@@ -1,14 +1,87 @@
-import { captureTabThumbnail, getCachedState, getServerConfig, normalizeUrl, organizeDraft, saveBookmark, syncState } from "../lib/api-client.js";
+import {
+  captureTabThumbnail,
+  formatSaveAck,
+  getCachedState,
+  getServerConfig,
+  normalizeUrl,
+  organizeDraft,
+  saveBookmark,
+  syncState,
+  uploadAttachment,
+} from "../lib/api-client.js";
 
 const ext = typeof browser !== "undefined" ? browser : chrome;
 const $ = (id) => document.getElementById(id);
 
+let mode = "link"; // "link" | "note"
 let pageMeta = {};
 let capturedThumb = null;
+let currentTab = null;
+
+function setMsg(text, kind = "") {
+  const el = $("pMsg");
+  el.textContent = text;
+  el.className = kind ? `msg ${kind}` : "msg";
+}
+
+function setMode(nextMode) {
+  mode = nextMode;
+  $("tabLink").classList.toggle("active", mode === "link");
+  $("tabNote").classList.toggle("active", mode === "note");
+  $("linkOnly").style.display = mode === "link" ? "block" : "none";
+  $("snapWrap").style.display = mode === "link" ? "inline-flex" : "none";
+  $("capWrap").style.display = mode === "link" ? "inline-flex" : "none";
+  if (mode === "note") {
+    $("savedBar").style.display = "none";
+    $("pTitle").value = "";
+    $("pTitle").placeholder = "Título de la nota (opcional)";
+    $("pNote").rows = 5;
+    $("pNote").focus();
+  } else {
+    $("pTitle").value = pageMeta.title || "";
+    $("pTitle").placeholder = "Título del enlace";
+    $("pNote").rows = 3;
+  }
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = reject;
+    fr.readAsDataURL(blob);
+  });
+}
+
+async function handleNotePaste(e) {
+  const items = Array.from(e.clipboardData?.items || []);
+  const imgItem = items.find((i) => i.type && i.type.startsWith("image/"));
+  if (!imgItem) return;
+  const file = imgItem.getAsFile();
+  if (!file) return;
+  e.preventDefault();
+  setMsg("subiendo imagen…");
+  try {
+    const dataUrl = await blobToDataUrl(file);
+    const res = await uploadAttachment(dataUrl, file.name || "captura.png", file.type || "image/png");
+    const ta = $("pNote");
+    const md = `![${res.filename || "imagen"}](${res.url})`;
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? ta.value.length;
+    const prefix = ta.value && !ta.value.slice(0, start).endsWith("\n") ? "\n" : "";
+    ta.value = ta.value.slice(0, start) + prefix + md + "\n" + ta.value.slice(end);
+    setMsg("imagen adjuntada", "ok");
+  } catch (err) {
+    setMsg(`error al subir imagen: ${err.message}`, "err");
+  }
+}
 
 async function init() {
   $("btnOpts").onclick = $("btnGoOpts").onclick = () => ext.runtime.openOptionsPage();
   $("btnSide").onclick = () => ext.sidebarAction?.toggle?.();
+  $("tabLink").onclick = () => setMode("link");
+  $("tabNote").onclick = () => setMode("note");
+  $("pNote").addEventListener("paste", handleNotePaste);
 
   const srv = await getServerConfig();
   if (!srv.serverUrl) {
@@ -18,94 +91,139 @@ async function init() {
     return;
   }
 
-  try { $("hostPill").textContent = new URL(srv.serverUrl).host; } catch { $("hostPill").textContent = "DNS"; }
+  try { $("hostPill").textContent = new URL(srv.serverUrl).host; } catch { $("hostPill").textContent = "OK"; }
 
   let cache = await getCachedState();
   if (!cache.syncedAt) {
-    $("pMsg").textContent = "sincronizando…";
-    try { cache = await syncState(); $("pMsg").textContent = ""; }
-    catch (err) { $("pMsg").textContent = `error: ${err.message}`; }
+    setMsg("sincronizando…");
+    try { cache = await syncState(); setMsg(""); }
+    catch (err) { setMsg(`error: ${err.message}`, "err"); }
   }
 
-  $("pCol").innerHTML = `<option value="unsorted">Sin ordenar</option>` +
+  $("pCol").innerHTML = `<option value="">Automático (IA)</option>` +
     (cache.collections || []).map((c) => `<option value="${c.id}">${c.title}</option>`).join("");
 
   const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
-  pageMeta = { url: tab?.url || "", title: tab?.title || "", excerpt: "", cover: "", favicon: "" };
-  try {
-    const m = await ext.tabs.sendMessage(tab.id, { type: "TSUYU_EXTRACT_META" });
-    if (m) pageMeta = { ...pageMeta, ...m };
-  } catch {}
+  currentTab = tab || null;
+  const isHttp = /^https?:\/\//i.test(tab?.url || "");
+  pageMeta = { url: isHttp ? tab.url : "", title: isHttp ? (tab.title || "") : "", excerpt: "", cover: "", favicon: "" };
 
-  capturedThumb = await captureTabThumbnail(tab.windowId);
-  if (capturedThumb) {
-    $("pThumb").src = capturedThumb;
-    $("thumbWrap").style.display = "block";
-  } else if (pageMeta.cover) {
-    $("pThumb").src = pageMeta.cover;
-    $("thumbWrap").style.display = "block";
-  }
+  if (isHttp && tab?.id) {
+    try {
+      const m = await ext.tabs.sendMessage(tab.id, { type: "TSUYU_EXTRACT_META" });
+      if (m) pageMeta = { ...pageMeta, ...m };
+    } catch {}
 
-  $("pUrl").value = pageMeta.url;
-  $("pTitle").value = pageMeta.title;
+    capturedThumb = await captureTabThumbnail(tab.windowId);
+    if (capturedThumb) {
+      $("pThumb").src = capturedThumb;
+      $("thumbWrap").style.display = "block";
+    } else if (pageMeta.cover) {
+      $("pThumb").src = pageMeta.cover;
+      $("thumbWrap").style.display = "block";
+    }
 
-  const norm = normalizeUrl(pageMeta.url);
-  const existing = (cache.items || []).find((i) => !i.trashed && normalizeUrl(i.url) === norm);
-  if (existing) {
-    $("savedBar").style.display = "block";
-    $("pTitle").value = existing.title || pageMeta.title;
-    $("pCol").value = existing.collectionId || "unsorted";
-    $("pTags").value = (existing.tags || []).join(", ");
-    $("pFav").checked = Boolean(existing.favorite);
+    $("pUrl").value = pageMeta.url;
+    $("pTitle").value = pageMeta.title;
+    if (pageMeta.selection) $("pNote").value = pageMeta.selection;
+
+    const norm = normalizeUrl(pageMeta.url);
+    const existing = (cache.items || []).find((i) => !i.trashed && normalizeUrl(i.url) === norm);
+    if (existing) {
+      $("savedBar").style.display = "block";
+      $("pTitle").value = existing.title || pageMeta.title;
+      $("pCol").value = existing.collectionId && existing.collectionId !== "unsorted" ? existing.collectionId : "";
+      $("pFav").checked = Boolean(existing.favorite);
+    }
+  } else {
+    setMode("note");
   }
 
   $("btnApp").onclick = () => ext.tabs.create({ url: srv.serverUrl });
 
   $("btnAuto").onclick = async () => {
-    $("pMsg").textContent = "agente clasificando…";
+    setMsg("clasificando…");
     try {
       const sugg = await organizeDraft({
-        url: $("pUrl").value,
+        url: mode === "link" ? $("pUrl").value : "",
         title: $("pTitle").value,
-        excerpt: pageMeta.excerpt || "",
+        excerpt: mode === "link" ? (pageMeta.excerpt || "") : "",
         note: $("pNote").value,
-        tags: $("pTags").value.split(",").map((s) => s.trim()).filter(Boolean),
       });
-      $("pCol").value = sugg.collectionId;
-      $("pTags").value = (sugg.tags || []).join(", ");
-      $("pMsg").textContent = `sugerido (${sugg.engine}): ${sugg.collectionId}`;
+      if (sugg?.collectionId && sugg.collectionId !== "unsorted") {
+        $("pCol").value = sugg.collectionId;
+      }
+      const colName = (cache.collections || []).find((c) => c.id === sugg?.collectionId)?.title || sugg?.collectionId || "auto";
+      setMsg(`sugerido: ${colName}`, "ok");
     } catch (err) {
-      $("pMsg").textContent = `error: ${err.message}`;
+      setMsg(`error: ${err.message}`, "err");
     }
   };
 
-  $("btnSave").onclick = async () => {
+  async function doSave() {
+    const selectedCol = $("pCol").value;
+    const autoOrganize = !selectedCol;
+
+    if (mode === "note" && !$("pTitle").value.trim() && !$("pNote").value.trim()) {
+      setMsg("escribe un título o texto para la nota", "err");
+      return;
+    }
+
     $("btnSave").disabled = true;
-    $("pMsg").textContent = "guardando en servidor…";
+    setMsg("guardando…");
     try {
-      const res = await saveBookmark({
-        ...pageMeta,
-        url: $("pUrl").value,
-        title: $("pTitle").value.trim(),
-        collectionId: $("pCol").value,
-        tags: $("pTags").value.split(",").map((s) => s.trim()).filter(Boolean),
-        note: $("pNote").value.trim(),
-        favorite: $("pFav").checked,
-        saveSnapshot: $("pSnap").checked,
-        captureThumbnail: $("pCapThumb").checked,
-        thumbnailBase64: $("pCapThumb").checked ? capturedThumb : null,
-        highlightText: pageMeta.selection || "",
-      });
-      $("savedBar").style.display = "block";
-      $("pMsg").textContent = `ok (${res.commit.commitSha.slice(0, 7)})`;
-      ext.action.setBadgeText({ tabId: tab.id, text: "OK" });
-      ext.action.setBadgeBackgroundColor({ tabId: tab.id, color: "#2aa36b" });
+      const payload = mode === "note"
+        ? {
+            type: "note",
+            url: "",
+            title: $("pTitle").value.trim(),
+            note: $("pNote").value.trim(),
+            collectionId: selectedCol || undefined,
+            autoOrganize,
+            favorite: $("pFav").checked,
+            async: true,
+          }
+        : {
+            ...pageMeta,
+            url: $("pUrl").value,
+            title: $("pTitle").value.trim(),
+            collectionId: selectedCol || undefined,
+            autoOrganize,
+            note: $("pNote").value.trim(),
+            favorite: $("pFav").checked,
+            saveSnapshot: $("pSnap").checked,
+            captureThumbnail: $("pCapThumb").checked,
+            thumbnailBase64: $("pCapThumb").checked ? capturedThumb : null,
+            highlightText: pageMeta.selection || "",
+            async: true,
+          };
+
+      const res = await saveBookmark(payload);
+      if (mode === "link") {
+        $("savedBar").style.display = "block";
+        if (currentTab?.id) {
+          ext.action.setBadgeText({ tabId: currentTab.id, text: "OK" });
+          ext.action.setBadgeBackgroundColor({ tabId: currentTab.id, color: "#2aa36b" });
+        }
+      } else {
+        $("pTitle").value = "";
+        $("pNote").value = "";
+      }
+      setMsg(formatSaveAck(res), "ok");
     } catch (err) {
-      $("pMsg").textContent = `error: ${err.message}`;
+      setMsg(`error: ${err.message}`, "err");
     } finally {
       $("btnSave").disabled = false;
     }
-  };
+  }
+
+  $("btnSave").onclick = doSave;
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      doSave();
+    }
+  });
 }
 
 init();

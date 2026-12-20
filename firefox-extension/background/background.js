@@ -1,5 +1,5 @@
 /**
- * tsuyu Background Script (Firefox MV3) — communicates with Docker tsuyu server over DNS.
+ * tsuyu Background Script (Firefox MV3) — context menus, toolbar badge, and quick save.
  */
 
 import { captureTabThumbnail, getCachedState, normalizeUrl, saveBookmark, syncState } from "../lib/api-client.js";
@@ -22,7 +22,7 @@ function registerMenus() {
     ext.contextMenus.create({ id: "ts-save-page", title: "Guardar página en tsuyu", contexts: ["page"] });
     ext.contextMenus.create({ id: "ts-save-link", title: "Guardar enlace en tsuyu", contexts: ["link"] });
     ext.contextMenus.create({ id: "ts-save-image", title: "Guardar imagen en tsuyu", contexts: ["image"] });
-    ext.contextMenus.create({ id: "ts-save-highlight", title: "Guardar selección como highlight en tsuyu", contexts: ["selection"] });
+    ext.contextMenus.create({ id: "ts-save-selection", title: "Guardar selección en tsuyu", contexts: ["selection"] });
     ext.contextMenus.create({ id: "ts-save-tabs", title: "Guardar todas las pestañas abiertas en tsuyu", contexts: ["page"] });
   });
 }
@@ -65,31 +65,45 @@ ext.contextMenus.onClicked.addListener(async (info, tab) => {
       let meta = { url: tab.url, title: tab.title || tab.url };
       try { meta = await ext.tabs.sendMessage(tab.id, { type: "TSUYU_EXTRACT_META" }); } catch {}
       const thumbnailBase64 = await captureTabThumbnail(tab.windowId);
-      const res = await saveBookmark({ ...meta, thumbnailBase64, autoOrganize, saveSnapshot: true });
+      const res = await saveBookmark({ ...meta, thumbnailBase64, autoOrganize, saveSnapshot: true, async: true });
       await updateBadge(tab.id, tab.url);
-      notify("tsuyu — guardado", `${res.bookmark.title} → ${res.bookmark.collectionId}`);
+      const bmTitle = res?.bookmark?.title || meta.title || tab.url;
+      notify("tsuyu — guardado", bmTitle);
     } else if (info.menuItemId === "ts-save-link" && info.linkUrl) {
-      const res = await saveBookmark({ url: info.linkUrl, title: info.linkText || info.linkUrl, autoOrganize, fetchMetadata: true });
-      notify("tsuyu — enlace guardado", res.bookmark.title);
+      const res = await saveBookmark({
+        url: info.linkUrl,
+        title: info.linkText || "",
+        autoOrganize,
+        fetchMetadata: true,
+        async: true,
+      });
+      notify("tsuyu — enlace guardado", res?.bookmark?.title || info.linkUrl);
     } else if (info.menuItemId === "ts-save-image" && info.srcUrl) {
-      await saveBookmark({ url: info.srcUrl, title: tab?.title || "imagen", cover: info.srcUrl, autoOrganize });
-      notify("tsuyu — imagen guardada", info.srcUrl);
-    } else if (info.menuItemId === "ts-save-highlight" && tab?.id) {
-      const color = cache.config?.extension?.highlightColor || "#f4d35e";
-      let payload = { url: tab.url, title: tab.title, highlightText: info.selectionText };
+      await saveBookmark({
+        url: info.srcUrl,
+        title: tab?.title || "imagen",
+        cover: info.srcUrl,
+        type: "image",
+        autoOrganize,
+        async: true,
+      });
+      notify("tsuyu — imagen guardada", tab?.title || info.srcUrl);
+    } else if (info.menuItemId === "ts-save-selection" && tab?.id) {
+      const text = (info.selectionText || "").trim();
+      let payload = { url: tab.url, title: tab.title, note: text, highlightText: text };
       try {
-        const msg = await ext.tabs.sendMessage(tab.id, { type: "TSUYU_HIGHLIGHT_SELECTION", color });
-        if (msg?.meta) payload = { ...msg.meta, highlightText: msg.text || info.selectionText };
+        const msg = await ext.tabs.sendMessage(tab.id, { type: "TSUYU_HIGHLIGHT_SELECTION", color: "#f4d35e" });
+        if (msg?.meta) payload = { ...msg.meta, note: msg.text || text, highlightText: msg.text || text };
       } catch {}
-      await saveBookmark({ ...payload, autoOrganize });
+      await saveBookmark({ ...payload, autoOrganize, async: true });
       await updateBadge(tab.id, tab.url);
-      notify("tsuyu — highlight guardado", (payload.highlightText || "").slice(0, 90));
+      notify("tsuyu — selección guardada", text.slice(0, 90));
     } else if (info.menuItemId === "ts-save-tabs") {
       const tabs = (await ext.tabs.query({ currentWindow: true })).filter((t) => /^https?:\/\//i.test(t.url || ""));
       for (const t of tabs) {
-        await saveBookmark({ url: t.url, title: t.title || t.url, tags: ["session-tabs"], autoOrganize });
+        await saveBookmark({ url: t.url, title: t.title || t.url, autoOrganize, async: true });
       }
-      notify("tsuyu — pestañas guardadas", `${tabs.length} pestañas enviadas al servidor.`);
+      notify("tsuyu — pestañas guardadas", `${tabs.length} pestañas enviadas a tsuyu.`);
     }
   } catch (err) {
     notify("tsuyu — error", err.message || String(err));

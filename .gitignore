@@ -1,7 +1,11 @@
-# .NET & Rust build outputs
+# .NET, Rust & Android build outputs
 bin/
 obj/
 encoder/target/
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/
 models/
 *.user
 *.suo

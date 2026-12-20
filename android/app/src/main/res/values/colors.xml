@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Putty Stone (AlPeFe/brand light) -->
+    <color name="bg">#D9DAD3</color>
+    <color name="band_bg">#D1D3CB</color>
+    <color name="surface">#F4F4EF</color>
+    <color name="ink">#1E1F1C</color>
+    <color name="ink_soft">#43453F</color>
+    <color name="muted">#676962</color>
+    <color name="accent">#2B7DE9</color>
+    <color name="accent_soft">#DCEBFC</color>
+    <color name="led">#2AA36B</color>
+    <color name="danger">#D94C2C</color>
+    <color name="bezel">#C1C3BA</color>
+    <color name="key_shadow">#B2B4AA</color>
+    <color name="pill_bg">#7EE0C6</color>
+    <color name="pill_ink">#0A1F1A</color>
+    <color name="scrim">#88161715</color>
+</resources>

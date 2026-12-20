@@ -11,39 +11,67 @@
   <header class="hdr">
     <img src="../icons/matrix-3x3.svg" width="20" height="20" alt="" />
     <span class="title">tsuyu</span>
-    <span id="hostPill" class="pill">DNS</span>
-    <button id="btnOpts" class="key" style="padding:3px 7px;margin-left:auto">cfg</button>
+    <span id="hostPill" class="pill">SIN CONFIG</span>
+    <button id="btnOpts" class="key key-sm" style="margin-left:auto">cfg</button>
   </header>
 
   <div id="setupBox" class="box" style="display:none">
-    Conecta la extensión a la URL DNS de tu servidor Docker (ej. <code>https://tsuyu.alpefe.me</code>).
-    <button id="btnGoOpts" class="key key-accent" style="width:100%;margin-top:8px">abrir opciones</button>
+    Conecta la extensión a la URL de tu servidor tsuyu (ej. <code>https://tsuyu.alpefe.me</code> o <code>http://192.168.1.223:8765</code>).
+    <button id="btnGoOpts" class="key key-accent" style="width:100%;margin-top:8px">configurar servidor</button>
   </div>
 
   <main id="mainForm" class="form">
-    <div id="savedBar" class="saved" style="display:none">guardado en el vault (editando)</div>
-    <div id="thumbWrap" class="thumb-wrap" style="display:none">
-      <img id="pThumb" class="thumb-img" alt="mini captura" />
-      <span class="thumb-tag">mini captura</span>
+    <div class="mode-tabs" role="tablist">
+      <button id="tabLink" class="mode-tab active" type="button">Enlace actual</button>
+      <button id="tabNote" class="mode-tab" type="button">+ Nota rápida</button>
     </div>
-    <div class="field"><label>título</label><input id="pTitle" class="input" /></div>
-    <div class="field"><label>url</label><input id="pUrl" class="input" readonly /></div>
+
+    <div id="savedBar" class="saved" style="display:none">ya guardado en tsuyu (editando)</div>
+
+    <div id="linkOnly">
+      <div id="thumbWrap" class="thumb-wrap" style="display:none">
+        <img id="pThumb" class="thumb-img" alt="mini captura" />
+        <span class="thumb-tag">captura</span>
+      </div>
+      <div class="field" style="margin-top:6px">
+        <label>url</label>
+        <input id="pUrl" class="input" readonly />
+      </div>
+    </div>
+
+    <div class="field">
+      <label id="titleLabel">título</label>
+      <input id="pTitle" class="input" placeholder="Título del enlace o nota" />
+    </div>
+
     <div class="row">
-      <div class="field"><label>colección</label><select id="pCol" class="select"></select></div>
-      <div class="field" style="flex:0 0 auto"><label>&nbsp;</label><button id="btnAuto" class="key">auto</button></div>
+      <div class="field">
+        <label>colección</label>
+        <select id="pCol" class="select"></select>
+      </div>
+      <div class="field" style="flex:0 0 auto">
+        <label>&nbsp;</label>
+        <button id="btnAuto" class="key" type="button" title="Sugerir colección">auto</button>
+      </div>
     </div>
-    <div class="field"><label>etiquetas</label><input id="pTags" class="input" placeholder="dotnet, mcp, arc" /></div>
-    <div class="field"><label>nota</label><textarea id="pNote" class="textarea" rows="2"></textarea></div>
+
+    <div class="field">
+      <label>nota <span class="hint">(pega imágenes con Ctrl+V)</span></label>
+      <textarea id="pNote" class="textarea" rows="3" placeholder="Texto en Markdown o pega una imagen…"></textarea>
+    </div>
+
     <div class="checks">
       <label><input id="pFav" type="checkbox" /> favorito</label>
-      <label><input id="pSnap" type="checkbox" checked /> copia md</label>
-      <label><input id="pCapThumb" type="checkbox" checked /> captura</label>
+      <label id="snapWrap"><input id="pSnap" type="checkbox" checked /> copia md</label>
+      <label id="capWrap"><input id="pCapThumb" type="checkbox" checked /> captura</label>
     </div>
+
     <div id="pMsg" class="msg"></div>
+
     <div class="row">
-      <button id="btnSave" class="key key-accent" style="flex:1">guardar</button>
-      <button id="btnApp" class="key">web ↗</button>
-      <button id="btnSide" class="key">panel</button>
+      <button id="btnSave" class="key key-accent" type="button" style="flex:1">guardar</button>
+      <button id="btnApp" class="key" type="button">web ↗</button>
+      <button id="btnSide" class="key" type="button">panel</button>
     </div>
   </main>
   <script type="module" src="./popup.js"></script>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Anodized Charcoal (AlPeFe/brand dark) -->
+    <color name="bg">#161715</color>
+    <color name="band_bg">#111210</color>
+    <color name="surface">#232521</color>
+    <color name="ink">#F4F5F0</color>
+    <color name="ink_soft">#D2D4CC</color>
+    <color name="muted">#A6A99F</color>
+    <color name="accent">#5AA2FF</color>
+    <color name="accent_soft">#1E3148</color>
+    <color name="led">#49D18E</color>
+    <color name="danger">#F25F3A</color>
+    <color name="bezel">#3B3E38</color>
+    <color name="key_shadow">#090A08</color>
+    <color name="pill_bg">#7EE0C6</color>
+    <color name="pill_ink">#0A1F1A</color>
+    <color name="scrim">#AA090A08</color>
+</resources>

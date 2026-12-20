@@ -1,11 +1,11 @@
 /**
- * Thin DNS API client for Firefox Extension -> Docker tsuyu server (e.g. https://tsuyu.alpefe.me).
+ * API client for Firefox Extension -> tsuyu server (.NET 10, local or GitHub backend).
  */
 
 const ext = typeof browser !== "undefined" ? browser : chrome;
 
 export function normalizeUrl(raw) {
-  let url = (raw || "").trim();
+  const url = (raw || "").trim();
   if (!url) return "";
   try {
     const u = new URL(url);
@@ -28,7 +28,15 @@ export async function setServerConfig({ serverUrl, apiKey }) {
 
 export async function getCachedState() {
   const res = await ext.storage.local.get(["tsuyu_cache"]);
-  return res.tsuyu_cache || { repo: "", headSha: "", syncedAt: null, config: {}, collections: [], items: [] };
+  return res.tsuyu_cache || {
+    repo: "",
+    storageMode: "",
+    headSha: "",
+    syncedAt: null,
+    config: {},
+    collections: [],
+    items: [],
+  };
 }
 
 export async function setCachedState(cache) {
@@ -38,7 +46,7 @@ export async function setCachedState(cache) {
 export async function serverRequest(path, { method = "GET", body = null, override = null } = {}) {
   const cfg = override || (await getServerConfig());
   if (!cfg.serverUrl) {
-    throw new Error("Configura la URL DNS de tu servidor tsuyu en Opciones (ej. https://tsuyu.alpefe.me).");
+    throw new Error("Configura la URL de tu servidor tsuyu en Opciones (ej. https://tsuyu.alpefe.me).");
   }
   const base = cfg.serverUrl.replace(/\/+$/, "");
   const headers = {};
@@ -66,6 +74,7 @@ export async function syncState(override = null) {
   const data = await serverRequest("/api/state", { override });
   const cache = {
     repo: data.repo || "",
+    storageMode: data.storageMode || "",
     branch: data.branch || "main",
     headSha: data.headSha || "",
     syncedAt: new Date().toISOString(),
@@ -77,14 +86,28 @@ export async function syncState(override = null) {
   return cache;
 }
 
+/**
+ * Saves a link or standalone note using fast async write-behind mode by default.
+ * Does NOT overwrite `itemSource` so the backend accurately detects YouTube/TikTok/IG/X/Reddit/GitHub.
+ */
 export async function saveBookmark(payload) {
+  const body = {
+    async: true,
+    ...payload,
+  };
   const res = await serverRequest("/api/bookmarks", {
     method: "POST",
-    body: { ...payload, source: "firefox" },
+    body,
   });
-  // Refresh local cache in background
   syncState().catch(() => {});
   return res;
+}
+
+export async function uploadAttachment(dataBase64, filename = "captura.png", contentType = "image/png") {
+  return serverRequest("/api/attachments", {
+    method: "POST",
+    body: { dataBase64, filename, contentType },
+  });
 }
 
 export async function organizeDraft(draft) {
@@ -95,19 +118,15 @@ export async function updateRemoteConfig(config) {
   return serverRequest("/api/config", { method: "PUT", body: config });
 }
 
-export async function getThumbnailUrl(item) {
-  const srv = await getServerConfig();
-  if (item.thumbnailPath && srv.serverUrl) {
-    const base = srv.serverUrl.replace(/\/+$/, "");
-    const q = srv.apiKey ? `?key=${encodeURIComponent(srv.apiKey)}` : "";
-    return `${base}/api/thumbnails/${encodeURIComponent(item.id)}${q}`;
-  }
-  return item.cover || "";
+export function formatSaveAck(res) {
+  const sha = res?.commit?.commitSha;
+  if (sha) return `guardado (${String(sha).slice(0, 7)})`;
+  if (res?.queued) return "guardado (sincronizando en 2.º plano)";
+  return "guardado";
 }
 
 /**
- * Captures the active Firefox tab viewport and downscales it to a compact 360x225 JPEG data URL (~10-15 KB)
- * so every saved bookmark gets an exact real mini-screenshot (even on logged-in sites).
+ * Captures the active Firefox tab viewport and downscales it to a compact 360x225 JPEG data URL (~10-15 KB).
  */
 export async function captureTabThumbnail(windowId, width = 360, height = 225) {
   try {
@@ -119,7 +138,6 @@ export async function captureTabThumbnail(windowId, width = 360, height = 225) {
       ? new OffscreenCanvas(width, height)
       : Object.assign(document.createElement("canvas"), { width, height });
     const ctx = canvas.getContext("2d");
-    // Center-top crop preserving aspect ratio
     const scale = Math.max(width / bitmap.width, height / bitmap.height);
     const sw = width / scale;
     const sh = height / scale;

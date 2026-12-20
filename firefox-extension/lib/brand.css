@@ -28,23 +28,25 @@
   --ink: #1e1f1c;
   --ink-soft: #43453f;
   --muted: #676962;
-  --accent: #cf7ca6;
+  --accent: #2b7de9;
+  --accent-soft: rgba(43, 125, 233, 0.14);
   --led: #2aa36b;
-  --danger: #f25f3a;
+  --danger: #d94c2c;
   --rule: rgba(28, 29, 26, 0.15);
   --rule-strong: rgba(28, 29, 26, 0.28);
-  --bezel: rgba(28, 29, 26, 0.16);
-  --well-outline: rgba(28, 29, 26, 0.13);
+  --bezel: rgba(28, 29, 26, 0.18);
+  --well-outline: rgba(28, 29, 26, 0.16);
   --pill-amber-bg: #f4d35e; --pill-amber-ink: #1c190c;
   --pill-teal-bg: #7ee0c6;  --pill-teal-ink: #0a1f1a;
+  --pill-sky-bg: #7bc3ff;   --pill-sky-ink: #0d1d2e;
   --font-display: "ArkPixel", "OpenMono", ui-monospace, monospace;
   --font-mono: "OpenMono", ui-monospace, monospace;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #141513;
-    --band-bg: #10110f;
+    --bg: #161715;
+    --band-bg: #111210;
     --surface: #232521;
     --note-bg: #26251d;
     --tile-bg: #252723;
@@ -52,13 +54,14 @@
     --ink: #f4f5f0;
     --ink-soft: #d2d4cc;
     --muted: #a6a99f;
-    --accent: #f2b8d8;
+    --accent: #5aa2ff;
+    --accent-soft: rgba(90, 162, 255, 0.16);
     --led: #49d18e;
     --danger: #f25f3a;
-    --rule: rgba(242, 243, 237, 0.18);
-    --rule-strong: rgba(242, 243, 237, 0.34);
-    --bezel: rgba(242, 243, 237, 0.24);
-    --well-outline: rgba(242, 243, 237, 0.22);
+    --rule: rgba(242, 243, 237, 0.16);
+    --rule-strong: rgba(242, 243, 237, 0.30);
+    --bezel: rgba(242, 243, 237, 0.22);
+    --well-outline: rgba(242, 243, 237, 0.20);
   }
 }
 
@@ -86,9 +89,16 @@ body {
   cursor: pointer;
   font: inherit;
   font-weight: 500;
+  white-space: nowrap;
 }
+.key:hover { border-color: var(--accent); }
 .key:active { transform: translateY(1px); border-bottom-width: 1px; }
-.key-accent { border-color: var(--accent); font-weight: 700; }
+.key:disabled { opacity: 0.55; cursor: not-allowed; }
+.key-accent {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 700;
+}
 .input, .select, .textarea {
   width: 100%;
   background: var(--surface);
@@ -107,4 +117,8 @@ body {
   text-transform: uppercase;
   background: var(--pill-teal-bg);
   color: var(--pill-teal-ink);
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

@@ -48,7 +48,7 @@ Sin base de datos externa · Disco local o GitHub privado · `.NET 10` sin depen
 | **Notas con imágenes pegadas** | Crea notas Markdown desde la barra superior y pega capturas (`Ctrl+V`), arrastra archivos o adjunta fotos (hasta 8 MB). La primera imagen se asigna automáticamente como portada. |
 | **Captura social y PWA móvil** | Extrae título, autor y portada de YouTube, X/Twitter, TikTok e Instagram. Instalable como PWA en Android/iOS para recibir enlaces desde el menú *Compartir*. |
 | **Clasificación en CPU sin LLM** | Sidecar opcional `tsuyu-encoder` (Rust + ONNX Runtime + GLiNER2) que propone colección en ~20–40 ms en CPU sin servidor Python ni APIs externas. |
-| **Interfaz, extensión, CLI y MCP** | Cuatro vistas (`tarjetas`, `lista`, `titulares`, `moodboard`), tema claro/oscuro (`Putty Stone` / `Anodized Charcoal`), extensión de Firefox (MV3), CLI y servidor MCP por stdio. |
+| **Extensión Firefox, app Android, CLI y MCP** | Extensión Firefox MV3 (`Alt+Shift+S`, menú contextual y notas con imágenes pegadas), app Android nativa con receptor *Compartir → tsuyu* (enlaces, fotos y archivos) + WebView, CLI y servidor MCP. |
 
 ---
 
@@ -148,7 +148,8 @@ tsuyu/
 ├── web/                  # Interfaz web vanilla (HTML/CSS/JS sin bundlers) + PWA share_target
 ├── encoder/              # Microservicio opcional en Rust + ONNX Runtime (gliner2-rs)
 ├── landing/              # Wiki técnica y documentación desplegada en https://tsuyuapp.alpefe.me
-├── firefox-extension/    # Extensión Manifest V3: popup (Alt+Shift+S), sidebar (Alt+Shift+G) y highlighter
+├── firefox-extension/    # Extensión Manifest V3: popup (Alt+Shift+S), notas con imágenes, menú contextual y sidebar
+├── android/              # App Android nativa (Kotlin): receptor Compartir → tsuyu (URLs, fotos, archivos) + WebView
 ├── skill/tsuyu/          # Skill agéntico y referencia de comandos CLI/MCP
 ├── core/schema.md        # Esquema de datos de la bóveda
 ├── docs/                 # Guías operativas (captura móvil Android/iOS)
@@ -207,6 +208,8 @@ Si quieres colaborar o reportar un problema, revisa [`CONTRIBUTING.md`](CONTRIBU
 ## Documentación y licencia
 
 - **Wiki completa**: [tsuyuapp.alpefe.me](https://tsuyuapp.alpefe.me)
+- **App Android nativa**: [`android/README.md`](android/README.md) · [Descargar APK](https://tsuyuapp.alpefe.me/downloads/tsuyu-android-1.0.0.apk)
+- **Extensión Firefox (MV3)**: [`firefox-extension/`](firefox-extension/) · [Descargar `.xpi`](https://tsuyuapp.alpefe.me/downloads/tsuyu-firefox-1.1.0.xpi)
 - **Esquema de la bóveda**: [`core/schema.md`](core/schema.md)
 - **Captura móvil (PWA / iOS / Android)**: [`docs/mobile-capture.md`](docs/mobile-capture.md)
 - **Encoder Rust + ONNX**: [`encoder/README.md`](encoder/README.md)
