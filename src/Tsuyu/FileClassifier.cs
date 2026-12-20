@@ -188,6 +188,7 @@ public static class FileClassifier
                 CreateNoWindow = true,
             };
             psi.ArgumentList.Add("--json");
+            psi.ArgumentList.Add("--");
             foreach (var p in paths)
                 psi.ArgumentList.Add(p);
 

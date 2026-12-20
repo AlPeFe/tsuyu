@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -23,14 +24,126 @@ public sealed class PageMetadata
 
 public static class MetadataFetcher
 {
-    private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = true })
-    {
-        Timeout = TimeSpan.FromSeconds(12),
-    };
+    private static readonly HttpClient Http = CreateSafeHttpClient();
 
-    static MetadataFetcher()
+    private static HttpClient CreateSafeHttpClient()
     {
-        Http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0 tsuyu/1.0");
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = true,
+            MaxAutomaticRedirections = 5,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            ConnectCallback = async (context, ct) =>
+            {
+                var host = context.DnsEndPoint.Host;
+                if (IsDisallowedHostname(host))
+                    throw new HttpRequestException($"Blocked SSRF host: {host}");
+
+                IPAddress[] addresses;
+                if (IPAddress.TryParse(host, out var literalIp))
+                {
+                    addresses = [literalIp];
+                }
+                else
+                {
+                    addresses = await Dns.GetHostAddressesAsync(host, ct);
+                }
+
+                if (addresses.Length == 0)
+                    throw new HttpRequestException($"DNS resolution returned no addresses for {host}");
+
+                foreach (var addr in addresses)
+                {
+                    if (IsDisallowedIp(addr))
+                        throw new HttpRequestException($"Blocked SSRF target IP ({addr}) for host {host}");
+                }
+
+                Exception? lastEx = null;
+                foreach (var addr in addresses)
+                {
+                    var socket = new Socket(addr.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+                    {
+                        NoDelay = true,
+                    };
+                    try
+                    {
+                        await socket.ConnectAsync(addr, context.DnsEndPoint.Port, ct);
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        socket.Dispose();
+                        lastEx = ex;
+                    }
+                }
+                throw lastEx ?? new HttpRequestException($"Could not connect to {host}");
+            },
+        };
+
+        var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0 tsuyu/1.0");
+        return client;
+    }
+
+    public static bool IsDisallowedHostname(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return true;
+        var h = host.Trim().TrimEnd('.').ToLowerInvariant();
+        if (h is "localhost" or "localhost.localdomain" or "ip6-localhost" or "ip6-loopback" or "host.docker.internal" or "metadata.google.internal")
+            return true;
+        if (h.EndsWith(".local", StringComparison.Ordinal) ||
+            h.EndsWith(".internal", StringComparison.Ordinal) ||
+            h.EndsWith(".localhost", StringComparison.Ordinal))
+            return true;
+        if (!IPAddress.TryParse(h, out _) && !h.Contains('.'))
+            return true;
+        return false;
+    }
+
+    public static bool IsDisallowedIp(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+
+        if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any) ||
+            ip.Equals(IPAddress.None) || ip.Equals(IPAddress.IPv6None))
+            return true;
+
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var b = ip.GetAddressBytes();
+            if (b[0] == 0) return true;                                       // 0.0.0.0/8
+            if (b[0] == 10) return true;                                      // 10.0.0.0/8 (RFC1918)
+            if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return true;        // 100.64.0.0/10 (CGNAT)
+            if (b[0] == 127) return true;                                     // 127.0.0.0/8 (Loopback)
+            if (b[0] == 169 && b[1] == 254) return true;                      // 169.254.0.0/16 (Link-Local / IMDS)
+            if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;         // 172.16.0.0/12 (RFC1918)
+            if (b[0] == 192 && b[1] == 0 && (b[2] == 0 || b[2] == 2)) return true;
+            if (b[0] == 192 && b[1] == 168) return true;                      // 192.168.0.0/16 (RFC1918)
+            if (b[0] == 198 && (b[1] == 18 || b[1] == 19)) return true;       // 198.18.0.0/15 (Benchmark)
+            if (b[0] >= 224) return true;                                     // Multicast & Reserved
+            return false;
+        }
+
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast || ip.IsIPv6Teredo)
+                return true;
+            var b = ip.GetAddressBytes();
+            if ((b[0] & 0xFE) == 0xFC) return true;                           // fc00::/7 (Unique Local)
+            return false;
+        }
+
+        return true;
+    }
+
+    public static bool IsSafeExternalUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme is not ("http" or "https")) return false;
+        if (IsDisallowedHostname(uri.Host)) return false;
+        if (IPAddress.TryParse(uri.Host, out var ip) && IsDisallowedIp(ip)) return false;
+        return true;
     }
 
     public static async Task<PageMetadata> FetchAsync(string url, bool includeSnapshot = false, CancellationToken ct = default)
@@ -43,10 +156,16 @@ public static class MetadataFetcher
             Url = norm,
             Domain = domain,
             Title = string.IsNullOrEmpty(domain) ? norm : domain,
-            Favicon = string.IsNullOrEmpty(domain) ? "" : $"https://www.google.com/s2/favicons?domain={domain}&sz=64",
+            Favicon = string.IsNullOrEmpty(domain) ? "" : $"https://www.google.com/s2/favicons?domain={Uri.EscapeDataString(domain)}&sz=64",
             Type = Models.InferTypeFromUrl(norm),
             Source = socialPlatform,
         };
+
+        if (!IsSafeExternalUrl(norm))
+        {
+            meta.FetchError = "URL bloqueada por política de seguridad (solo se permiten URLs públicas http/https).";
+            return meta;
+        }
 
         SocialMetadata? social = null;
         if (socialPlatform != "web")
@@ -197,6 +316,7 @@ public static class MetadataFetcher
         const int maxBytes = 400 * 1024;
         foreach (var target in candidates)
         {
+            if (!IsSafeExternalUrl(target)) continue;
             try
             {
                 using var resp = await Http.GetAsync(target, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -247,6 +367,8 @@ public static class MetadataFetcher
 
     public static async Task<(bool Alive, string Status)> CheckAliveAsync(string url, CancellationToken ct = default)
     {
+        if (!IsSafeExternalUrl(url))
+            return (false, "blocked");
         try
         {
             using var head = new HttpRequestMessage(HttpMethod.Head, url);

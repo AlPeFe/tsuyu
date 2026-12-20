@@ -153,6 +153,44 @@ object TsuyuApi {
         return requestJson(serverUrl, "/api/bookmarks", "POST", apiKey, body)
     }
 
+    /**
+     * Enforces HTTPS for all public internet hosts while still allowing HTTP on local LAN/loopback
+     * (localhost, 127.0.0.1, ::1, *.local, *.lan, and RFC1918 private IPs).
+     */
+    fun validateServerUrl(serverUrl: String) {
+        val uri = try {
+            URI(serverUrl.trim())
+        } catch (_: Exception) {
+            throw IllegalArgumentException("URL de servidor inválida")
+        }
+        val scheme = uri.scheme?.lowercase() ?: ""
+        val host = uri.host?.lowercase() ?: ""
+        if (scheme != "https" && scheme != "http") {
+            throw IllegalArgumentException("La URL debe empezar por https:// o http://")
+        }
+        if (host.isEmpty()) throw IllegalArgumentException("Falta el host del servidor")
+        if (scheme == "http" && !isPrivateOrLocalHost(host)) {
+            throw IllegalArgumentException("Usa https:// para servidores fuera de tu red local (http:// solo está permitido en LAN/localhost).")
+        }
+    }
+
+    private fun isPrivateOrLocalHost(host: String): Boolean {
+        if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "10.0.2.2") return true
+        if (host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".internal")) return true
+        val parts = host.split('.')
+        if (parts.size == 4) {
+            val nums = parts.map { it.toIntOrNull() }
+            if (nums.all { it != null && it in 0..255 }) {
+                val a = nums[0]!!
+                val b = nums[1]!!
+                if (a == 10 || a == 127) return true
+                if (a == 192 && b == 168) return true
+                if (a == 172 && b in 16..31) return true
+            }
+        }
+        return false
+    }
+
     private fun requestJson(
         serverUrl: String,
         path: String,
@@ -162,6 +200,7 @@ object TsuyuApi {
     ): JSONObject {
         val base = serverUrl.trim().trimEnd('/')
         if (base.isEmpty()) throw IllegalStateException("Servidor no configurado")
+        validateServerUrl(base)
 
         val conn = (URL("$base$path").openConnection() as HttpURLConnection).apply {
             requestMethod = method

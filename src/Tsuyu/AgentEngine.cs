@@ -319,20 +319,17 @@ public static class AgentEngine
             extracted);
     }
 
+    /// <summary>
+    /// Resolves the CPU encoder sidecar URL strictly from server-controlled environment (`TSUYU_ENCODER_URL`),
+    /// never from user-editable vault `config.json`, preventing config-driven SSRF.
+    /// </summary>
     public static string? ResolveEncoderUrl(JsonObject? config, string? envOverride = null)
     {
         var envUrl = (envOverride ?? Environment.GetEnvironmentVariable("TSUYU_ENCODER_URL"))?.Trim();
-        if (!string.IsNullOrEmpty(envUrl)) return envUrl.TrimEnd('/');
-
-        var agentCfg = config?["agent"] as JsonObject;
-        var encCfg = agentCfg?["encoder"] as JsonObject;
-        if (encCfg is not null)
-        {
-            if (encCfg["enabled"]?.GetValue<bool>() == false) return null;
-            var url = encCfg["baseUrl"]?.GetValue<string>()?.Trim();
-            if (!string.IsNullOrEmpty(url)) return url.TrimEnd('/');
-        }
-        return null;
+        if (string.IsNullOrEmpty(envUrl)) return null;
+        if (!Uri.TryCreate(envUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return null;
+        return envUrl.TrimEnd('/');
     }
 
     public static OrganizeSuggestion? ParseEncoderResponse(

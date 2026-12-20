@@ -275,17 +275,53 @@ class ShareActivity : Activity() {
         return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "adjunto" } ?: "adjunto"
     }
 
+    private fun queryFileSize(uri: Uri): Long {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !cursor.isNull(idx)) return cursor.getLong(idx)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return -1L
+    }
+
+    private fun readBytesBounded(uri: Uri, maxBytes: Int): ByteArray {
+        val reported = queryFileSize(uri)
+        if (reported > maxBytes) {
+            throw IllegalArgumentException("El archivo supera el límite permitido (${maxBytes / (1024 * 1024)} MB)")
+        }
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        contentResolver.openInputStream(uri)?.use { stream ->
+            while (true) {
+                val n = stream.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw IllegalArgumentException("El archivo supera el límite permitido (${maxBytes / (1024 * 1024)} MB)")
+                }
+                out.write(buf, 0, n)
+            }
+        } ?: throw IllegalStateException("No se pudo leer el archivo compartido")
+        return out.toByteArray()
+    }
+
     /**
-     * Reads URI bytes. If an image exceeds 5 MB, downscales smoothly to <= 1920px JPEG so it
-     * always fits within Tsuyu's 8 MB attachment limit.
-     * Returns Pair(bytes, wasReencodedAsJpeg).
+     * Reads URI bytes safely with bounded memory. Images up to 24 MB are read and downscaled
+     * to <= 1920px JPEG when > 5 MB so they fit within Tsuyu's 8 MB attachment limit.
+     * Non-image files are capped strictly at 8 MB before hitting heap.
      */
     private fun readUriBytesWithImageResize(uri: Uri, mime: String): Pair<ByteArray, Boolean> {
-        val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw IllegalStateException("No se pudo leer el archivo compartido")
+        val isResizableImage = mime.startsWith("image/") && mime != "image/gif"
+        val readCap = if (isResizableImage) 24 * 1024 * 1024 else 8 * 1024 * 1024
+        val raw = readBytesBounded(uri, readCap)
 
         val softLimit = 5 * 1024 * 1024
-        if (raw.size <= softLimit || !mime.startsWith("image/") || mime == "image/gif") {
+        if (raw.size <= softLimit || !isResizableImage) {
             return raw to false
         }
 

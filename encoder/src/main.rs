@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -102,6 +102,7 @@ async fn main() -> Result<()> {
     let app = Router::new()
         .route("/health", get(health))
         .route("/analyze", post(analyze))
+        .layer(DefaultBodyLimit::max(64 * 1024))
         .with_state(state);
 
     let addr: SocketAddr = format!("{host}:{port}")
@@ -141,13 +142,29 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
 
 async fn analyze(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<AnalyzeRequest>,
+    Json(mut req): Json<AnalyzeRequest>,
 ) -> Result<Json<AnalyzeResponse>, (StatusCode, Json<Value>)> {
     if req.text.trim().is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "text must not be empty" })),
         ));
+    }
+
+    // Bound input size and collection count to prevent single-worker CPU DoS
+    const MAX_TEXT_BYTES: usize = 16 * 1024;
+    if req.text.len() > MAX_TEXT_BYTES {
+        let mut end = MAX_TEXT_BYTES;
+        while end > 0 && !req.text.is_char_boundary(end) {
+            end -= 1;
+        }
+        req.text.truncate(end);
+    }
+    if req.collections.len() > 64 {
+        req.collections.truncate(64);
+    }
+    if req.existing_tags.len() > 64 {
+        req.existing_tags.truncate(64);
     }
 
     let (reply_tx, reply_rx) = oneshot::channel();

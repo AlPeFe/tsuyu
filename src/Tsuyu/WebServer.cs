@@ -49,8 +49,16 @@ public static class WebServer
     {
         var root = webRoot ?? Path.Combine(LocateProjectRoot(), "web");
         var runtimeSettings = RuntimeSettings.LoadEffective(dataDirOverride);
+        if (apiKeyOverride is not null)
+        {
+            runtimeSettings.ApiKey = apiKeyOverride;
+            runtimeSettings.ApiKeyLockedByEnv = !string.IsNullOrWhiteSpace(apiKeyOverride);
+        }
         var settingsGate = new object();
-        var corsOrigin = Environment.GetEnvironmentVariable("TSUYU_CORS_ORIGINS") ?? "*";
+        var corsConfigRaw = (Environment.GetEnvironmentVariable("TSUYU_CORS_ORIGINS") ?? "").Trim();
+        var allowedCorsOrigins = corsConfigRaw
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         string GetActiveApiKey()
         {
@@ -58,7 +66,17 @@ public static class WebServer
             lock (settingsGate) return runtimeSettings.ApiKey ?? "";
         }
 
+        bool IsApiKeyEnvLocked()
+        {
+            if (apiKeyOverride is not null) return !string.IsNullOrWhiteSpace(apiKeyOverride);
+            lock (settingsGate) return runtimeSettings.ApiKeyLockedByEnv;
+        }
+
         var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.ConfigureKestrel(o =>
+        {
+            o.Limits.MaxRequestBodySize = 12 * 1024 * 1024; // 12 MB cap (covers 8 MB base64 attachment + JSON)
+        });
         if (!string.IsNullOrWhiteSpace(host) && port.HasValue)
             builder.WebHost.UseUrls($"http://{host}:{port.Value}");
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
@@ -88,15 +106,64 @@ public static class WebServer
             }
         }
 
-        // CORS + Optional Bearer/API-Key auth
+        // Per-IP failed-auth rate limiter (30 failures / 5 min window)
+        var authFailures = new ConcurrentDictionary<string, (int Count, DateTimeOffset WindowStart)>(StringComparer.Ordinal);
+
+        bool HasValidAuth(HttpContext ctx, string activeKey, bool allowQueryKey)
+        {
+            if (string.IsNullOrWhiteSpace(activeKey)) return true;
+            var auth = ctx.Request.Headers.Authorization.ToString();
+            var provided = auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+                ? auth[7..].Trim()
+                : ctx.Request.Headers["X-Tsuyu-Key"].ToString().Trim();
+            if (string.IsNullOrEmpty(provided) && allowQueryKey)
+                provided = ctx.Request.Query["key"].ToString().Trim();
+            if (string.IsNullOrEmpty(provided)) return false;
+
+            var a = Encoding.UTF8.GetBytes(provided);
+            var b = Encoding.UTF8.GetBytes(activeKey);
+            return a.Length == b.Length && CryptographicOperations.FixedTimeEquals(a, b);
+        }
+
+        bool IsOriginAllowed(HttpContext ctx, string reqOrigin)
+        {
+            if (string.IsNullOrWhiteSpace(reqOrigin)) return false;
+            if (corsConfigRaw == "*") return true;
+            if (allowedCorsOrigins.Contains(reqOrigin)) return true;
+            if (reqOrigin.StartsWith("moz-extension://", StringComparison.OrdinalIgnoreCase) ||
+                reqOrigin.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (Uri.TryCreate(reqOrigin, UriKind.Absolute, out var originUri))
+            {
+                var reqHost = ctx.Request.Host;
+                if (reqHost.HasValue &&
+                    string.Equals(originUri.Host, reqHost.Host, StringComparison.OrdinalIgnoreCase) &&
+                    (!reqHost.Port.HasValue || originUri.Port == reqHost.Port.Value))
+                    return true;
+            }
+            return false;
+        }
+
+        // Security headers + strict CORS + Optional Bearer/API-Key auth
         app.Use(async (ctx, next) =>
         {
+            ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            ctx.Response.Headers["X-Frame-Options"] = "DENY";
+            ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
+            if (!ctx.Request.Path.StartsWithSegments("/api"))
+            {
+                ctx.Response.Headers["Content-Security-Policy"] =
+                    "default-src 'self'; img-src 'self' https: data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+            }
+
             var reqOrigin = ctx.Request.Headers.Origin.ToString();
-            var allowOrigin = corsOrigin == "*" ? (string.IsNullOrEmpty(reqOrigin) ? "*" : reqOrigin) : corsOrigin;
-            ctx.Response.Headers["Access-Control-Allow-Origin"] = allowOrigin;
-            ctx.Response.Headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-Tsuyu-Key";
-            ctx.Response.Headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
-            ctx.Response.Headers["Vary"] = "Origin";
+            if (!string.IsNullOrEmpty(reqOrigin) && IsOriginAllowed(ctx, reqOrigin))
+            {
+                ctx.Response.Headers["Access-Control-Allow-Origin"] = reqOrigin;
+                ctx.Response.Headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-Tsuyu-Key";
+                ctx.Response.Headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
+                ctx.Response.Headers["Vary"] = "Origin";
+            }
 
             if (HttpMethods.IsOptions(ctx.Request.Method))
             {
@@ -107,27 +174,36 @@ public static class WebServer
             var activeKey = GetActiveApiKey();
             var isSetupRoute = ctx.Request.Path.StartsWithSegments("/api/setup");
             var isPublicHealth = ctx.Request.Path.Equals("/api/health", StringComparison.OrdinalIgnoreCase);
-            var allowUnconfiguredSetup = isSetupRoute && !TryGetConfiguredVault(out _, out _);
+            var allowUnconfiguredSetup = isSetupRoute && !IsApiKeyEnvLocked() && !TryGetConfiguredVault(out _, out _);
 
             if (ctx.Request.Path.StartsWithSegments("/api") &&
                 !isPublicHealth &&
                 !allowUnconfiguredSetup &&
                 !string.IsNullOrWhiteSpace(activeKey))
             {
-                var auth = ctx.Request.Headers.Authorization.ToString();
-                var provided = auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
-                    ? auth[7..].Trim()
-                    : ctx.Request.Headers["X-Tsuyu-Key"].ToString().Trim();
-                if (string.IsNullOrEmpty(provided) &&
-                    (ctx.Request.Path.StartsWithSegments("/api/thumbnails") ||
-                     ctx.Request.Path.StartsWithSegments("/api/attachments") ||
-                     ctx.Request.Path.StartsWithSegments("/api/events")))
-                    provided = ctx.Request.Query["key"].ToString().Trim();
-
-                var a = Encoding.UTF8.GetBytes(provided);
-                var b = Encoding.UTF8.GetBytes(activeKey);
-                if (a.Length != b.Length || !CryptographicOperations.FixedTimeEquals(a, b))
+                var clientIp = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+                var now = DateTimeOffset.UtcNow;
+                if (authFailures.TryGetValue(clientIp, out var failState) &&
+                    (now - failState.WindowStart) < TimeSpan.FromMinutes(5) &&
+                    failState.Count >= 30)
                 {
+                    ctx.Response.StatusCode = 429;
+                    await ctx.Response.WriteAsJsonAsync(new { error = "Demasiados intentos fallidos. Espera unos minutos." });
+                    return;
+                }
+
+                var allowQueryKey = ctx.Request.Path.StartsWithSegments("/api/thumbnails") ||
+                                    ctx.Request.Path.StartsWithSegments("/api/attachments") ||
+                                    ctx.Request.Path.StartsWithSegments("/api/events");
+
+                if (!HasValidAuth(ctx, activeKey, allowQueryKey))
+                {
+                    authFailures.AddOrUpdate(
+                        clientIp,
+                        _ => (1, now),
+                        (_, prev) => (now - prev.WindowStart) < TimeSpan.FromMinutes(5) ? (prev.Count + 1, prev.WindowStart) : (1, now));
+                    if (authFailures.Count > 1024) authFailures.Clear();
+
                     ctx.Response.StatusCode = 401;
                     await ctx.Response.WriteAsJsonAsync(new { error = "Unauthorized: se requiere clave API válida." });
                     return;
@@ -143,7 +219,11 @@ public static class WebServer
             catch (PrivacyException ex) { return Results.Json(new { error = ex.Message }, statusCode: 403); }
             catch (GitHubApiException ex) { return Results.Json(new { error = ex.Message }, statusCode: (int)ex.Status); }
             catch (TsuyuException ex) { return Results.Json(new { error = ex.Message }, statusCode: 400); }
-            catch (Exception ex) { return Results.Json(new { error = ex.Message }, statusCode: 500); }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[tsuyu-api] Unhandled error: {ex}");
+                return Results.Json(new { error = "Error interno del servidor." }, statusCode: 500);
+            }
         }
 
         // ---- In-memory vault cache + serialized write lock + background sync worker + SSE ----
@@ -163,13 +243,14 @@ public static class WebServer
             return m.Success ? m.Groups[1].Value : null;
         }
 
+        static bool IsSafeInlineImageExt(string ext) => ext.ToLowerInvariant() is "png" or "jpg" or "jpeg" or "webp" or "gif" or "avif";
+
         static string GuessMimeFromExt(string ext) => ext.ToLowerInvariant() switch
         {
             "png" => "image/png",
             "jpg" or "jpeg" => "image/jpeg",
             "webp" => "image/webp",
             "gif" => "image/gif",
-            "svg" => "image/svg+xml",
             "avif" => "image/avif",
             "pdf" => "application/pdf",
             "txt" => "text/plain; charset=utf-8",
@@ -185,6 +266,28 @@ public static class WebServer
             _ => "application/octet-stream",
         };
 
+        void CacheThumbnailBounded(string key, byte[] bytes, string mime)
+        {
+            if (thumbnailCache.Count >= 256)
+            {
+                foreach (var oldKey in thumbnailCache.Keys.Take(64))
+                    thumbnailCache.TryRemove(oldKey, out _);
+            }
+            thumbnailCache[key] = (bytes, mime);
+        }
+
+        void CacheAttachmentBounded(string key, byte[] bytes, string mime)
+        {
+            long totalBytes = attachmentCache.Values.Sum(v => (long)v.Bytes.Length);
+            if (attachmentCache.Count >= 64 || totalBytes + bytes.Length > 64L * 1024 * 1024)
+            {
+                foreach (var oldKey in attachmentCache.Keys.Take(Math.Max(1, attachmentCache.Count / 2)))
+                    attachmentCache.TryRemove(oldKey, out _);
+            }
+            if (bytes.Length <= 8 * 1024 * 1024)
+                attachmentCache[key] = (bytes, mime);
+        }
+
         var sseClients = new ConcurrentDictionary<Guid, Channel<string>>();
         int pendingJobs = 0;
         string activeJobLabel = "";
@@ -196,18 +299,20 @@ public static class WebServer
                 kv.Value.Writer.TryWrite(json);
         }
 
-        var jobQueue = Channel.CreateUnbounded<(string Label, Func<Task> Work)>(new UnboundedChannelOptions
+        var jobQueue = Channel.CreateBounded<(string Label, Func<Task> Work)>(new BoundedChannelOptions(256)
         {
             SingleReader = true,
             SingleWriter = false,
+            FullMode = BoundedChannelFullMode.Wait,
         });
 
         void EnqueueBackground(string label, Func<Task> work)
         {
+            if (!jobQueue.Writer.TryWrite((label, work)))
+                throw new TsuyuException("Cola de trabajos saturada; inténtalo de nuevo en unos segundos.");
             var count = Interlocked.Increment(ref pendingJobs);
             if (string.IsNullOrEmpty(activeJobLabel)) activeJobLabel = label;
             BroadcastEvent(new { type = "queue", pending = count, label = activeJobLabel });
-            jobQueue.Writer.TryWrite((label, work));
         }
 
         _ = Task.Run(async () =>
@@ -234,10 +339,25 @@ public static class WebServer
             }
         });
 
-        // ---- Public Health ----
-        app.MapGet("/api/health", () =>
+        // ---- Public Health (trimmed when unauthenticated + authRequired) ----
+        app.MapGet("/api/health", (HttpContext ctx) =>
         {
             var configured = TryGetConfiguredVault(out var repoName, out var storageMode);
+            var activeKey = GetActiveApiKey();
+            var authRequired = !string.IsNullOrWhiteSpace(activeKey);
+            var isAuthed = !authRequired || HasValidAuth(ctx, activeKey, allowQueryKey: false);
+
+            if (!isAuthed)
+            {
+                return Results.Ok(new
+                {
+                    ok = true,
+                    service = "tsuyu",
+                    configured,
+                    authRequired = true,
+                });
+            }
+
             string clientId;
             lock (settingsGate) clientId = runtimeSettings.GitHubClientId;
             return Results.Ok(new
@@ -248,7 +368,7 @@ public static class WebServer
                 configured,
                 storageMode,
                 repo = repoName,
-                authRequired = !string.IsNullOrWhiteSpace(GetActiveApiKey()),
+                authRequired,
                 githubDeviceFlowConfigured = !string.IsNullOrWhiteSpace(clientId),
                 encoderConfigured = !string.IsNullOrEmpty(AgentEngine.ResolveEncoderUrl(null)),
                 pendingJobs = Volatile.Read(ref pendingJobs),
@@ -336,8 +456,14 @@ public static class WebServer
 
             var reqApiKey = body["apiKey"]?.GetValue<string>()?.Trim();
             var reqPath = body["localPath"]?.GetValue<string>()?.Trim();
-            var dataDir = RuntimeSettings.ResolveDataDir(dataDirOverride);
-            var targetPath = string.IsNullOrWhiteSpace(reqPath) ? Path.Combine(dataDir, "vault") : Path.GetFullPath(reqPath);
+            var dataDir = Path.GetFullPath(RuntimeSettings.ResolveDataDir(dataDirOverride));
+            var targetPath = string.IsNullOrWhiteSpace(reqPath)
+                ? Path.Combine(dataDir, "vault")
+                : Path.GetFullPath(Path.IsPathRooted(reqPath) ? reqPath : Path.Combine(dataDir, reqPath));
+            var dataDirWithSep = dataDir.EndsWith(Path.DirectorySeparatorChar) ? dataDir : dataDir + Path.DirectorySeparatorChar;
+            if (!targetPath.StartsWith(dataDirWithSep, StringComparison.Ordinal) &&
+                !string.Equals(targetPath, dataDir, StringComparison.Ordinal))
+                throw new TsuyuException("La ruta de bóveda local debe permanecer dentro del directorio de datos.");
 
             using var localStore = new LocalVaultStore(targetPath);
             var init = await localStore.InitVaultAsync(createIfMissing: true, ct);
@@ -346,7 +472,7 @@ public static class WebServer
             {
                 runtimeSettings.StorageMode = "local";
                 runtimeSettings.LocalVaultPath = targetPath;
-                if (reqApiKey is not null) runtimeSettings.ApiKey = reqApiKey;
+                if (reqApiKey is not null && !runtimeSettings.ApiKeyLockedByEnv) runtimeSettings.ApiKey = reqApiKey;
                 runtimeSettings.SaveToDisk(dataDirOverride);
             }
 
@@ -508,7 +634,7 @@ public static class WebServer
                 runtimeSettings.GitHubRepo = $"{parts[0]}/{parts[1]}";
                 runtimeSettings.GitHubBranch = ghStore.Branch;
                 runtimeSettings.GitHubToken = sess.Token;
-                if (reqApiKey is not null) runtimeSettings.ApiKey = reqApiKey;
+                if (reqApiKey is not null && !runtimeSettings.ApiKeyLockedByEnv) runtimeSettings.ApiKey = reqApiKey;
                 runtimeSettings.SaveToDisk(dataDirOverride);
             }
 
@@ -1158,7 +1284,7 @@ public static class WebServer
                 var bytes = await store.GetThumbnailAsync($"thumbnails/{cleanId}.{ext}", ct);
                 if (bytes is not null)
                 {
-                    thumbnailCache[cleanId] = (bytes, mime);
+                    CacheThumbnailBounded(cleanId, bytes, mime);
                     ctx.Response.Headers.CacheControl = "private, max-age=86400";
                     return Results.File(bytes, mime);
                 }
@@ -1224,12 +1350,12 @@ public static class WebServer
             }
             if (ext.Length > 10) ext = ext[..10];
 
-            var mime = !string.IsNullOrEmpty(reqMime) ? reqMime : GuessMimeFromExt(ext);
+            var mime = GuessMimeFromExt(ext);
             var safeFile = $"{Models.GenerateId("att")}.{ext}";
-            var isImage = mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) && ext != "svg";
+            var isImage = IsSafeInlineImageExt(ext);
             var displayName = string.IsNullOrWhiteSpace(origName) ? (isImage ? $"imagen.{ext}" : safeFile) : Path.GetFileName(origName);
 
-            attachmentCache[safeFile] = (bytes, mime);
+            CacheAttachmentBounded(safeFile, bytes, mime);
             EnqueueBackground("guardando…", async () =>
             {
                 using var bgStore = OpenStore();
@@ -1260,10 +1386,26 @@ public static class WebServer
             if (string.IsNullOrWhiteSpace(safeFile))
                 return Results.NotFound(new { error = "Adjunto no encontrado" });
 
-            if (attachmentCache.TryGetValue(safeFile, out var cachedAtt))
+            var ext = Path.GetExtension(safeFile).TrimStart('.');
+            var safeMime = GuessMimeFromExt(ext);
+            var inlineSafe = IsSafeInlineImageExt(ext);
+
+            void ApplyAttachmentHeaders()
             {
                 ctx.Response.Headers.CacheControl = "private, max-age=86400";
-                return Results.File(cachedAtt.Bytes, cachedAtt.Mime);
+                ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                ctx.Response.Headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
+                if (!inlineSafe)
+                {
+                    var sanitizedName = Regex.Replace(safeFile, @"[^A-Za-z0-9_.\-]", "_");
+                    ctx.Response.Headers["Content-Disposition"] = $"attachment; filename=\"{sanitizedName}\"";
+                }
+            }
+
+            if (attachmentCache.TryGetValue(safeFile, out var cachedAtt))
+            {
+                ApplyAttachmentHeaders();
+                return Results.File(cachedAtt.Bytes, safeMime);
             }
 
             using var store = OpenStore();
@@ -1271,11 +1413,9 @@ public static class WebServer
             if (bytes is null)
                 return Results.NotFound(new { error = "Adjunto no encontrado" });
 
-            var ext = Path.GetExtension(safeFile).TrimStart('.');
-            var mime = GuessMimeFromExt(ext);
-            attachmentCache[safeFile] = (bytes, mime);
-            ctx.Response.Headers.CacheControl = "private, max-age=86400";
-            return Results.File(bytes, mime);
+            CacheAttachmentBounded(safeFile, bytes, safeMime);
+            ApplyAttachmentHeaders();
+            return Results.File(bytes, safeMime);
         }));
 
         app.MapPost("/api/bookmarks/{id}/thumbnail", async (string id, HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
@@ -1430,27 +1570,58 @@ public static class WebServer
 
         app.MapPost("/api/files/classify", async (HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
         {
+            var classifyRoot = Environment.GetEnvironmentVariable("TSUYU_CLASSIFY_ROOT")?.Trim();
+            if (string.IsNullOrWhiteSpace(classifyRoot))
+                throw new PrivacyException("Endpoint /api/files/classify deshabilitado en modo web (define TSUYU_CLASSIFY_ROOT para habilitarlo en un directorio acotado).");
+
+            var canonicalRoot = Path.GetFullPath(classifyRoot);
+            var rootWithSep = canonicalRoot.EndsWith(Path.DirectorySeparatorChar) ? canonicalRoot : canonicalRoot + Path.DirectorySeparatorChar;
+
+            string ResolveConfinedPath(string input)
+            {
+                var full = Path.GetFullPath(Path.IsPathRooted(input) ? input : Path.Combine(canonicalRoot, input));
+                if (!full.StartsWith(rootWithSep, StringComparison.Ordinal) && !string.Equals(full, canonicalRoot, StringComparison.Ordinal))
+                    throw new PrivacyException("Ruta fuera de TSUYU_CLASSIFY_ROOT.");
+                if (File.Exists(full))
+                {
+                    var target = new FileInfo(full).ResolveLinkTarget(returnFinalTarget: true)?.FullName;
+                    if (target is not null && !target.StartsWith(rootWithSep, StringComparison.Ordinal))
+                        throw new PrivacyException("Enlace simbólico fuera de TSUYU_CLASSIFY_ROOT.");
+                }
+                else if (Directory.Exists(full))
+                {
+                    var target = new DirectoryInfo(full).ResolveLinkTarget(returnFinalTarget: true)?.FullName;
+                    if (target is not null && !target.StartsWith(rootWithSep, StringComparison.Ordinal) && !string.Equals(target, canonicalRoot, StringComparison.Ordinal))
+                        throw new PrivacyException("Enlace simbólico fuera de TSUYU_CLASSIFY_ROOT.");
+                }
+                return full;
+            }
+
             var body = (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject()
                        ?? throw new TsuyuException("Payload JSON inválido");
             var path = body["path"]?.GetValue<string>();
             if (!string.IsNullOrWhiteSpace(path))
             {
-                if (Directory.Exists(path))
+                var safePath = ResolveConfinedPath(path);
+                if (Directory.Exists(safePath))
                 {
                     bool recursive = body["recursive"]?.GetValue<bool>() ?? false;
-                    var plan = FileClassifier.OrganizeDirectoryPlan(path, recursive);
+                    var plan = FileClassifier.OrganizeDirectoryPlan(safePath, recursive);
                     return Results.Ok(plan);
                 }
-                if (File.Exists(path))
+                if (File.Exists(safePath))
                 {
-                    var single = await FileClassifier.ClassifyAsync(path, ct);
+                    var single = await FileClassifier.ClassifyAsync(safePath, ct);
                     return Results.Ok(single);
                 }
-                throw new TsuyuException($"Ruta no encontrada: {path}");
+                throw new TsuyuException("Ruta no encontrada.");
             }
             if (body["paths"] is JsonArray arr)
             {
-                var paths = arr.Select(x => x?.GetValue<string>() ?? "").Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+                var paths = arr.Select(x => x?.GetValue<string>() ?? "")
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Select(ResolveConfinedPath)
+                    .ToList();
                 var batch = await FileClassifier.ClassifyBatchAsync(paths, ct);
                 return Results.Ok(batch);
             }
@@ -1739,7 +1910,10 @@ public static class WebServer
         {
             var body = (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject() ?? new JsonObject();
             var url = body["url"]?.GetValue<string>() ?? throw new TsuyuException("Falta url");
-            var meta = await MetadataFetcher.FetchAsync(url, body["snapshot"]?.GetValue<bool>() ?? false, ct);
+            var norm = Models.NormalizeUrl(url);
+            if (!MetadataFetcher.IsSafeExternalUrl(norm))
+                throw new TsuyuException("URL bloqueada por política de seguridad (solo se permiten URLs públicas http/https).");
+            var meta = await MetadataFetcher.FetchAsync(norm, body["snapshot"]?.GetValue<bool>() ?? false, ct);
             return Results.Ok(meta);
         }));
 

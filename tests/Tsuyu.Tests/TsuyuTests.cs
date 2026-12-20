@@ -300,8 +300,9 @@ public sealed class TsuyuTests
             var unauth = await http.GetAsync("/api/state");
             Assert.Equal(HttpStatusCode.Unauthorized, unauth.StatusCode);
 
-            // With Bearer token (like Firefox extension over DNS)
+            // With Bearer token + Firefox extension Origin (like Firefox extension over DNS)
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "secret-dns-key");
+            http.DefaultRequestHeaders.Add("Origin", "moz-extension://tsuyu-test-ext");
             var stateResp = await http.GetAsync("/api/state");
             Assert.Equal(HttpStatusCode.OK, stateResp.StatusCode);
             Assert.True(stateResp.Headers.Contains("Access-Control-Allow-Origin"));

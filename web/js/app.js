@@ -121,6 +121,17 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+function safeHref(raw, { allowRelativeAttachment = false } = {}) {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  if (allowRelativeAttachment && s.startsWith("/api/attachments/")) return s;
+  try {
+    const u = new URL(s, window.location.origin);
+    if (u.protocol === "http:" || u.protocol === "https:") return s;
+  } catch {}
+  return "";
+}
+
 function toast(msg, ms = 3000) {
   const el = $("toast");
   el.textContent = msg;
@@ -479,14 +490,16 @@ function renderNoteMediaHtml(text) {
   let m;
   while ((m = imgRe.exec(text)) !== null) {
     const alt = m[1] || "imagen";
-    const href = attachmentUrlWithKey(m[2]);
-    parts.push(`<a class="note-att-img" href="${esc(href)}" target="_blank" rel="noopener" title="${esc(alt)}"><img src="${esc(href)}" alt="${esc(alt)}" loading="lazy" /></a>`);
+    const safeRaw = safeHref(m[2], { allowRelativeAttachment: true });
+    if (!safeRaw) continue;
+    const href = attachmentUrlWithKey(safeRaw);
+    parts.push(`<a class="note-att-img" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="${esc(alt)}"><img src="${esc(href)}" alt="${esc(alt)}" loading="lazy" /></a>`);
   }
   const fileRe = /(?<!!)\[([^\]]+)\]\((\/api\/attachments\/[^)\s]+)\)/g;
   while ((m = fileRe.exec(text)) !== null) {
     const name = m[1];
     const href = attachmentUrlWithKey(m[2]);
-    parts.push(`<a class="note-att-file" href="${esc(href)}" target="_blank" rel="noopener" title="${esc(name)}">📎 ${esc(name)} ↗</a>`);
+    parts.push(`<a class="note-att-file" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="${esc(name)}">📎 ${esc(name)} ↗</a>`);
   }
   return parts.join("");
 }
@@ -628,7 +641,7 @@ function renderGrid() {
             ${col ? `<span class="pill pill-${esc(col.pill || "teal")}">${esc(col.icon || col.id)}</span>` : ""}
             ${item.domain ? `<span class="bm-domain">${esc(item.domain)}</span>` : ""}
             <span>${esc((item.created || "").slice(0, 10))}</span>
-            ${item.url ? `<a href="${esc(item.url)}" target="_blank" rel="noopener" style="margin-left:auto" onclick="event.stopPropagation()">abrir ↗</a>` : ""}
+            ${safeHref(item.url) ? `<a href="${esc(safeHref(item.url))}" target="_blank" rel="noopener noreferrer" style="margin-left:auto" onclick="event.stopPropagation()">abrir ↗</a>` : ""}
           </div>
         </div>
       </article>`;
@@ -701,7 +714,7 @@ function renderInspector() {
       </div>
       ${thumbSrc ? `<div class="insp-thumb-wrap"><img src="${esc(thumbSrc)}" alt="" onerror="this.parentElement.remove()" /></div>` : ""}
       <div class="insp-readonly-title">${esc(bm.title || "Sin título")}</div>
-      ${bm.url ? `<div class="insp-readonly-url"><a href="${esc(bm.url)}" target="_blank" rel="noopener">${esc(bm.url)} ↗</a></div>` : ""}
+      ${safeHref(bm.url) ? `<div class="insp-readonly-url"><a href="${esc(safeHref(bm.url))}" target="_blank" rel="noopener noreferrer">${esc(bm.url)} ↗</a></div>` : (bm.url ? `<div class="insp-readonly-url">${esc(bm.url)}</div>` : "")}
       ${bm.excerpt ? `<div class="field"><label>extracto</label><div class="insp-readonly-text">${esc(bm.excerpt)}</div></div>` : ""}
       ${bm.note ? `<div class="field"><label>nota</label><div class="insp-readonly-text">${esc(bm.note)}</div>${(() => { const mh = renderNoteMediaHtml(bm.note); return mh ? `<div class="note-attachments">${mh}</div>` : ""; })()}</div>` : ""}
       ${state.selectedSnapshot ? `<div class="field"><label>copia markdown</label><div class="snapshot-box">${esc(state.selectedSnapshot)}</div></div>` : ""}
@@ -1653,3 +1666,9 @@ startClock();
 bindEvents();
 hydrateCachedState();
 syncState(false).finally(flushPendingShare);
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
+}

@@ -16,7 +16,7 @@ services:
       TSUYU_BRANCH: "${TSUYU_BRANCH:-main}"
       TSUYU_API_KEY: "${TSUYU_API_KEY:-}"
       TSUYU_AUTO_INIT: "${TSUYU_AUTO_INIT:-true}"
-      TSUYU_CORS_ORIGINS: "${TSUYU_CORS_ORIGINS:-*}"
+      TSUYU_CORS_ORIGINS: "${TSUYU_CORS_ORIGINS:-}"
       TSUYU_ENCODER_URL: "${TSUYU_ENCODER_URL:-}"
 
   tsuyu-encoder:

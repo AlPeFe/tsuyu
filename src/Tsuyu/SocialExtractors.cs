@@ -640,11 +640,15 @@ public static class SocialExtractors
             UseShellExecute = false,
             CreateNoWindow = true,
         };
+        if (!MetadataFetcher.IsSafeExternalUrl(url))
+            return null;
+
         psi.ArgumentList.Add("--dump-json");
         psi.ArgumentList.Add("--no-download");
         psi.ArgumentList.Add("--no-warnings");
         psi.ArgumentList.Add("--skip-download");
         psi.ArgumentList.Add("--no-playlist");
+        psi.ArgumentList.Add("--");
         psi.ArgumentList.Add(url);
 
         try
