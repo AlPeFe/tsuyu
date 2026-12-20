@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>tsuyu — wiki y documentación</title>
   <meta name="description" content="Wiki técnica de Tsuyu: archivo self-hosted de marcadores, notas con imágenes y archivos. Almacenamiento local o GitHub privado y clasificación ONNX en CPU." />
-  <link rel="icon" type="image/svg+xml" href="./icons/matrix-3x3.svg" />
-  <link rel="stylesheet" href="./tokens.css" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="icon" type="image/svg+xml" href="./icons/matrix-3x3.svg?v=3" />
+  <link rel="stylesheet" href="./tokens.css?v=3" />
+  <link rel="stylesheet" href="./styles.css?v=3" />
 </head>
 <body>
   <header class="topbar">
@@ -15,7 +15,7 @@
       <div class="brand-group">
         <button id="btnWikiMenu" class="key key-sm mobile-only" type="button" aria-label="Abrir índice">☰</button>
         <a class="brand" href="#vision-general">
-          <img src="./icons/matrix-3x3.svg" alt="tsuyu" />
+          <img src="./icons/matrix-3x3.svg?v=3" alt="tsuyu" />
           <span class="brand-name">tsuyu</span>
           <span class="pill pill-coral">ARC</span>
           <span class="pill">WIKI</span>
@@ -36,8 +36,8 @@
     <aside id="wikiSidebar" class="wiki-sidebar" aria-label="Índice de la wiki">
       <input id="wikiFilter" class="wiki-filter" type="search" placeholder="filtrar índice… (/)" aria-label="Filtrar secciones de la wiki" />
 
-      <div class="toc-group-label">empezar</div>
       <nav class="toc-list" id="tocNav">
+        <div class="toc-group-label">empezar</div>
         <a class="toc-link active" href="#vision-general" data-kw="vision general inicio introduccion que es">
           <span class="slot-num">00</span><span>Visión general</span>
         </a>
@@ -104,8 +104,8 @@
             <span class="shot-caption"><span class="led" aria-hidden="true"></span>Vista principal en modo Tarjetas (Putty Stone) — haz clic para ampliar</span>
             <span class="pill pill-teal">CAPTURA REAL</span>
           </div>
-          <button type="button" class="shot-img-btn" data-zoom="./shots/shot-cards.png" data-title="Vista Tarjetas (tema claro Putty Stone) — colecciones, filtros con color y notas con portada">
-            <img src="./shots/shot-cards.png" alt="Captura real de Tsuyu en vista Tarjetas con colecciones y filtros" loading="eager" />
+          <button type="button" class="shot-img-btn" data-zoom="./shots/shot-cards.png?v=3" data-title="Vista Tarjetas (tema claro Putty Stone) — colecciones, filtros con color y notas con portada">
+            <img src="./shots/shot-cards.png?v=3" alt="Captura real de Tsuyu en vista Tarjetas con colecciones y filtros" loading="eager" />
           </button>
         </div>
 
@@ -159,8 +159,8 @@ docker compose up -d</code></pre>
             <span class="shot-caption"><span class="led" aria-hidden="true"></span>Asistente de primer arranque — elección entre bóveda local o GitHub privado</span>
             <span class="pill pill-sky">SETUP</span>
           </div>
-          <button type="button" class="shot-img-btn" data-zoom="./shots/shot-wizard.png" data-title="Asistente de primer arranque: Guardar en local o Conectar con GitHub">
-            <img src="./shots/shot-wizard.png" alt="Captura del asistente inicial de Tsuyu eligiendo almacenamiento local o GitHub" loading="lazy" />
+          <button type="button" class="shot-img-btn" data-zoom="./shots/shot-wizard.png?v=3" data-title="Asistente de primer arranque: Guardar en local o Conectar con GitHub">
+            <img src="./shots/shot-wizard.png?v=3" alt="Captura del asistente inicial de Tsuyu eligiendo almacenamiento local o GitHub" loading="lazy" />
           </button>
         </div>
 
@@ -218,15 +218,15 @@ docker compose up -d</code></pre>
         <div class="shot-frame">
           <div class="shot-bar">
             <div class="shot-tabs" role="tablist" aria-label="Galería de capturas">
-              <button type="button" class="shot-tab active" data-shot="./shots/shot-cards.png" data-cap="Tarjetas (Putty Stone) — colecciones, filtros de color y botones + Nota / + Añadir">Tarjetas (Putty)</button>
-              <button type="button" class="shot-tab" data-shot="./shots/shot-detail.png" data-cap="Detalle abierto — nota Markdown con imagen pegada y previsualización en vivo">Detalle + Nota</button>
-              <button type="button" class="shot-tab" data-shot="./shots/shot-moodboard.png" data-cap="Moodboard (Anodized Charcoal) — rejilla visual en tema oscuro">Moodboard (Dark)</button>
-              <button type="button" class="shot-tab" data-shot="./shots/shot-wizard.png" data-cap="Primer arranque — asistente sin .env para elegir Local o GitHub">Asistente inicial</button>
+              <button type="button" class="shot-tab active" data-shot="./shots/shot-cards.png?v=3" data-cap="Tarjetas (Putty Stone) — colecciones, filtros de color y botones + Nota / + Añadir">Tarjetas (Putty)</button>
+              <button type="button" class="shot-tab" data-shot="./shots/shot-detail.png?v=3" data-cap="Detalle abierto — nota Markdown con imagen pegada y previsualización en vivo">Detalle + Nota</button>
+              <button type="button" class="shot-tab" data-shot="./shots/shot-moodboard.png?v=3" data-cap="Moodboard (Anodized Charcoal) — rejilla visual en tema oscuro">Moodboard (Dark)</button>
+              <button type="button" class="shot-tab" data-shot="./shots/shot-wizard.png?v=3" data-cap="Primer arranque — asistente sin .env para elegir Local o GitHub">Asistente inicial</button>
             </div>
             <span class="pill">CLIC PARA AMPLIAR</span>
           </div>
-          <button id="galleryZoomBtn" type="button" class="shot-img-btn" data-zoom="./shots/shot-cards.png" data-title="Tarjetas (Putty Stone) — colecciones, filtros de color y botones + Nota / + Añadir">
-            <img id="galleryImg" src="./shots/shot-cards.png" alt="Captura interactiva de Tsuyu" loading="lazy" />
+          <button id="galleryZoomBtn" type="button" class="shot-img-btn" data-zoom="./shots/shot-cards.png?v=3" data-title="Tarjetas (Putty Stone) — colecciones, filtros de color y botones + Nota / + Añadir">
+            <img id="galleryImg" src="./shots/shot-cards.png?v=3" alt="Captura interactiva de Tsuyu" loading="lazy" />
           </button>
           <div id="galleryCaption" class="shot-caption">Tarjetas (Putty Stone) — colecciones, filtros de color y botones + Nota / + Añadir</div>
         </div>
@@ -246,14 +246,14 @@ docker compose up -d</code></pre>
         <div class="shot-thumbs">
           <div class="shot-frame">
             <div class="shot-bar"><span class="shot-caption">Detalle con nota Markdown e imagen pegada</span></div>
-            <button type="button" class="shot-img-btn" data-zoom="./shots/shot-detail.png" data-title="Panel de detalle con nota Markdown, botón adjuntar y vista previa de imagen pegada">
-              <img src="./shots/shot-detail.png" alt="Panel de detalle de nota con imagen adjunta" loading="lazy" />
+            <button type="button" class="shot-img-btn" data-zoom="./shots/shot-detail.png?v=3" data-title="Panel de detalle con nota Markdown, botón adjuntar y vista previa de imagen pegada">
+              <img src="./shots/shot-detail.png?v=3" alt="Panel de detalle de nota con imagen adjunta" loading="lazy" />
             </button>
           </div>
           <div class="shot-frame">
             <div class="shot-bar"><span class="shot-caption">Vista Moodboard en modo oscuro</span></div>
-            <button type="button" class="shot-img-btn" data-zoom="./shots/shot-moodboard.png" data-title="Vista Moodboard en tema oscuro Anodized Charcoal">
-              <img src="./shots/shot-moodboard.png" alt="Vista Moodboard de Tsuyu en tema oscuro" loading="lazy" />
+            <button type="button" class="shot-img-btn" data-zoom="./shots/shot-moodboard.png?v=3" data-title="Vista Moodboard en tema oscuro Anodized Charcoal">
+              <img src="./shots/shot-moodboard.png?v=3" alt="Vista Moodboard de Tsuyu en tema oscuro" loading="lazy" />
             </button>
           </div>
         </div>
@@ -390,7 +390,7 @@ docker compose up -d</code></pre>
         <span id="lightboxTitle"></span>
         <button id="lightboxClose" type="button" class="key key-sm">cerrar (esc)</button>
       </div>
-      <img id="lightboxImg" src="" alt="" />
+      <img id="lightboxImg" alt="" />
     </div>
   </div>
 
