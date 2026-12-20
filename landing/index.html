@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>tsuyu — archivo self-hosted de marcadores y notas</title>
-  <meta name="description" content="Archivo personal de marcadores, notas con imágenes y archivos. Self-hosted en Docker, con almacenamiento local o repositorio privado en GitHub y clasificación contextual en CPU." />
+  <title>tsuyu — wiki y documentación</title>
+  <meta name="description" content="Wiki técnica de Tsuyu: archivo self-hosted de marcadores, notas con imágenes y archivos. Almacenamiento local o GitHub privado y clasificación ONNX en CPU." />
   <link rel="icon" type="image/svg+xml" href="./icons/matrix-3x3.svg" />
   <link rel="stylesheet" href="./tokens.css" />
   <link rel="stylesheet" href="./styles.css" />
@@ -12,244 +12,387 @@
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand" href="#top">
-        <img src="./icons/matrix-3x3.svg" alt="tsuyu" />
-        <span class="brand-name">tsuyu</span>
-        <span class="pill pill-coral">ARC</span>
-      </a>
-      <nav class="topbar-nav" aria-label="Navegación principal">
-        <a href="#capacidades">capacidades</a>
-        <a href="#arquitectura">arquitectura</a>
-        <a href="#despliegue">despliegue</a>
+      <div class="brand-group">
+        <button id="btnWikiMenu" class="key key-sm mobile-only" type="button" aria-label="Abrir índice">☰</button>
+        <a class="brand" href="#vision-general">
+          <img src="./icons/matrix-3x3.svg" alt="tsuyu" />
+          <span class="brand-name">tsuyu</span>
+          <span class="pill pill-coral">ARC</span>
+          <span class="pill">WIKI</span>
+        </a>
+      </div>
+      <div class="topbar-meta">
         <a href="https://github.com/AlPeFe/tsuyu" target="_blank" rel="noopener">github ↗</a>
+        <a href="https://alpefe.me" target="_blank" rel="noopener">alpefe.me</a>
         <span class="led-chip"><span class="led" aria-hidden="true"></span>42.8°N</span>
         <button id="btnTheme" class="key key-sm" type="button" aria-label="Cambiar tema claro u oscuro">putty</button>
-      </nav>
+      </div>
     </div>
   </header>
 
-  <main id="top" class="page">
-    <section class="hero">
-      <div>
-        <div class="hero-kicker">
+  <div class="wiki-shell">
+    <div id="wikiBackdrop" class="wiki-backdrop"></div>
+
+    <aside id="wikiSidebar" class="wiki-sidebar" aria-label="Índice de la wiki">
+      <input id="wikiFilter" class="wiki-filter" type="search" placeholder="filtrar índice… (/)" aria-label="Filtrar secciones de la wiki" />
+
+      <div class="toc-group-label">empezar</div>
+      <nav class="toc-list" id="tocNav">
+        <a class="toc-link active" href="#vision-general" data-kw="vision general inicio introduccion que es">
+          <span class="slot-num">00</span><span>Visión general</span>
+        </a>
+        <a class="toc-link" href="#inicio-rapido" data-kw="inicio rapido docker compose instalar arrancar">
+          <span class="slot-num">01</span><span>Inicio rápido (Docker)</span>
+        </a>
+        <a class="toc-link" href="#primer-arranque" data-kw="primer arranque wizard local github device flow pat almacenamiento boveda">
+          <span class="slot-num">02</span><span>Primer arranque y bóveda</span>
+        </a>
+
+        <div class="toc-group-label">uso</div>
+        <a class="toc-link" href="#interfaz-capturas" data-kw="interfaz capturas vistas tarjetas lista titulares moodboard oscuro putty">
+          <span class="slot-num">03</span><span>Interfaz y capturas</span>
+        </a>
+        <a class="toc-link" href="#notas-adjuntos" data-kw="notas imagenes pegar ctrl v arrastrar adjuntos archivos markdown">
+          <span class="slot-num">04</span><span>Notas e imágenes</span>
+        </a>
+        <a class="toc-link" href="#captura-movil" data-kw="movil pwa android compartir youtube tiktok instagram x redes sociales importar">
+          <span class="slot-num">05</span><span>Captura móvil y redes</span>
+        </a>
+
+        <div class="toc-group-label">sistema</div>
+        <a class="toc-link" href="#clasificacion-onnx" data-kw="onnx encoder rust gliner2 cpu clasificar colecciones ia">
+          <span class="slot-num">06</span><span>Clasificación en CPU</span>
+        </a>
+        <a class="toc-link" href="#api-mcp" data-kw="api rest sse eventos mcp agentes endpoints">
+          <span class="slot-num">07</span><span>API REST, SSE y MCP</span>
+        </a>
+        <a class="toc-link" href="#referencia-config" data-kw="variables entorno env puertos volumenes datos configuracion">
+          <span class="slot-num">08</span><span>Variables y archivos</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-card">
+        <strong>ficha técnica</strong>
+        <div>Runtime: <code>.NET 10</code> (0 NuGets)</div>
+        <div>Encoder: <code>Rust + ONNX</code></div>
+        <div>Datos: <code>Local</code> o <code>GitHub</code></div>
+        <div>Puerto: <code>8765/tcp</code></div>
+      </div>
+    </aside>
+
+    <main class="wiki-main">
+      <!-- 00 -->
+      <section id="vision-general" class="wiki-sec wiki-article-head">
+        <div class="wiki-crumb">
+          <span>tsuyu</span><span>/</span><span>wiki</span><span>/</span>
           <span class="pill pill-teal">.NET 10</span>
           <span class="pill pill-coral">RUST + ONNX</span>
           <span class="pill pill-sky">SELF-HOSTED</span>
-          <span>alpefe / polaper</span>
         </div>
         <h1>tsuyu</h1>
-        <p class="hero-lead">
-          Archivo personal de marcadores, notas con imágenes y archivos. Corre en Docker con almacenamiento local o repositorio privado en GitHub y clasificación contextual en CPU.
+        <p class="wiki-lead">
+          Archivo personal self-hosted para guardar enlaces, vídeos sociales, notas con imágenes y archivos. Funciona en Docker con almacenamiento local en disco o sincronizado contra un repositorio privado de GitHub, sin base de datos externa.
         </p>
-        <div class="hero-actions">
-          <a class="key key-primary" href="#despliegue">desplegar con docker</a>
-          <a class="key" href="https://github.com/AlPeFe/tsuyu" target="_blank" rel="noopener">repositorio en github ↗</a>
-        </div>
-        <div class="hero-facts">
-          <span><span class="led" aria-hidden="true"></span>sin .env obligatorio</span>
-          <span>0 dependencias NuGet</span>
-          <span>local o GitHub privado</span>
-        </div>
-      </div>
-
-      <div class="well-frame" aria-label="Vista interactiva de los cuatro modos de Tsuyu">
-        <div class="preview-bar">
-          <div class="preview-bar-left">
-            <span class="led" aria-hidden="true"></span>
-            <span>vista de archivo</span>
-          </div>
-          <div class="preview-tabs" role="tablist" aria-label="Modos de vista">
-            <button type="button" class="preview-tab active" data-mode="list" role="tab" aria-selected="true">lista</button>
-            <button type="button" class="preview-tab" data-mode="cards" role="tab" aria-selected="false">tarjetas</button>
-            <button type="button" class="preview-tab" data-mode="headlines" role="tab" aria-selected="false">titulares</button>
-            <button type="button" class="preview-tab" data-mode="moodboard" role="tab" aria-selected="false">moodboard</button>
-          </div>
+        <div class="head-actions">
+          <a class="key key-primary" href="#inicio-rapido">instalar en docker</a>
+          <a class="key" href="#interfaz-capturas">ver capturas</a>
+          <a class="key" href="https://github.com/AlPeFe/tsuyu" target="_blank" rel="noopener">github ↗</a>
         </div>
 
-        <div id="previewStage" class="preview-stage mode-list">
-          <article class="mock-card">
-            <div class="mock-cover">YT</div>
-            <div class="mock-body">
-              <div class="mock-title">Ramen casero en 20 minutos con caldo dashi</div>
-              <div class="mock-excerpt">Receta rápida con fideos frescos, kombu y huevo marinado.</div>
-              <div class="mock-meta">
-                <span class="pill pill-amber">REC</span>
-                <span>youtube.com</span>
-              </div>
-            </div>
+        <div class="shot-frame">
+          <div class="shot-bar">
+            <span class="shot-caption"><span class="led" aria-hidden="true"></span>Vista principal en modo Tarjetas (Putty Stone) — haz clic para ampliar</span>
+            <span class="pill pill-teal">CAPTURA REAL</span>
+          </div>
+          <button type="button" class="shot-img-btn" data-zoom="./shots/shot-cards.png" data-title="Vista Tarjetas (tema claro Putty Stone) — colecciones, filtros con color y notas con portada">
+            <img src="./shots/shot-cards.png" alt="Captura real de Tsuyu en vista Tarjetas con colecciones y filtros" loading="eager" />
+          </button>
+        </div>
+
+        <div class="cards-2">
+          <article class="card">
+            <div class="card-hdr"><h3>Sin base de datos</h3><span class="pill pill-sky">JSON + MD</span></div>
+            <p>Todo se guarda como ficheros JSON, Markdown, miniaturas y adjuntos legibles en <code>/data/vault</code> o en un repositorio privado de GitHub.</p>
           </article>
-          <article class="mock-card">
-            <div class="mock-cover">GH</div>
-            <div class="mock-body">
-              <div class="mock-title">gliner2-rs — inferencia ONNX en Rust sobre CPU</div>
-              <div class="mock-excerpt">Motor ligero de extracción y clasificación sin servidor Python.</div>
-              <div class="mock-meta">
-                <span class="pill pill-coral">DEV</span>
-                <span>github.com</span>
-              </div>
-            </div>
-          </article>
-          <article class="mock-card">
-            <div class="mock-cover">NOTA</div>
-            <div class="mock-body">
-              <div class="mock-title">Ajustes de película X100VI para días nublados</div>
-              <div class="mock-excerpt">Classic Chrome, balance WB +2R -3B y captura adjunta en PNG.</div>
-              <div class="mock-meta">
-                <span class="pill pill-amber">OPT</span>
-                <span>nota</span>
-              </div>
-            </div>
+          <article class="card">
+            <div class="card-hdr"><h3>Respuesta inmediata</h3><span class="pill pill-lime">RAM + SSE</span></div>
+            <p>Lectura de metadatos, descarga de portadas, clasificación ONNX y commits corren en una cola FIFO en segundo plano con refresco en vivo por SSE.</p>
           </article>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <div class="hinge" aria-hidden="true">L · ARC / SYSTEMS &amp; ARCHIVES · R</div>
+      <!-- 01 -->
+      <section id="inicio-rapido" class="wiki-sec">
+        <h2><span class="slot-num">01</span> Inicio rápido (Docker)</h2>
+        <p>No hace falta crear un fichero <code>.env</code> ni generar tokens antes de arrancar. La aplicación levanta en el puerto <code>8765</code> y te guía desde el navegador en el primer acceso.</p>
 
-    <section id="capacidades">
-      <div class="sec-head">
-        <h2 class="sec-title"><span class="slot-num">01</span> Capacidades</h2>
-        <p class="sec-sub">Sin base de datos externa ni servicios en la nube de terceros.</p>
-      </div>
-      <div class="cards-grid">
-        <article class="cartridge">
-          <div class="cartridge-top">
-            <span class="slot-num">01</span>
-            <span class="pill pill-sky">BÓVEDA</span>
+        <div class="code-box">
+          <div class="code-hdr">
+            <span><strong>Docker Compose</strong> · arranque base (local o GitHub)</span>
+            <button type="button" class="key key-sm" data-copy="cmdBase">copiar</button>
           </div>
-          <h3>Local o GitHub privado</h3>
-          <p>Guarda todo en el disco del servidor sin cuenta externa o sincroniza contra un repositorio privado de GitHub con historial completo.</p>
-        </article>
-
-        <article class="cartridge">
-          <div class="cartridge-top">
-            <span class="slot-num">02</span>
-            <span class="pill pill-teal">SETUP</span>
-          </div>
-          <h3>Asistente en el primer arranque</h3>
-          <p>Levanta el contenedor sin configurar <code>.env</code>. El asistente web conecta GitHub mediante Device Flow o activa modo local en un paso.</p>
-        </article>
-
-        <article class="cartridge">
-          <div class="cartridge-top">
-            <span class="slot-num">03</span>
-            <span class="pill pill-violet">ENCODER</span>
-          </div>
-          <h3>Clasificación contextual en CPU</h3>
-          <p>Sidecar opcional en Rust con <code>gliner2-rs</code> (ONNX) que organiza enlaces y notas en tus colecciones sin GPU ni APIs de pago.</p>
-        </article>
-
-        <article class="cartridge">
-          <div class="cartridge-top">
-            <span class="slot-num">04</span>
-            <span class="pill pill-amber">NOTAS</span>
-          </div>
-          <h3>Notas con imágenes y archivos</h3>
-          <p>Crea notas manuales, pega capturas con <code>Ctrl+V</code> o arrastra archivos. Se previsualizan al instante y se archivan junto a tus datos.</p>
-        </article>
-
-        <article class="cartridge">
-          <div class="cartridge-top">
-            <span class="slot-num">05</span>
-            <span class="pill pill-coral">CAPTURA</span>
-          </div>
-          <h3>Redes sociales y PWA móvil</h3>
-          <p>Extrae metadatos y portadas de YouTube, X, TikTok, Instagram y web general. Instalable en Android como destino del menú Compartir.</p>
-        </article>
-
-        <article class="cartridge">
-          <div class="cartridge-top">
-            <span class="slot-num">06</span>
-            <span class="pill pill-lime">SYNC</span>
-          </div>
-          <h3>Respuesta inmediata en segundo plano</h3>
-          <p>Caché en RAM y cola FIFO con actualizaciones por SSE: guardar, mover entre colecciones o borrar responde al instante sin bloquear la interfaz.</p>
-        </article>
-      </div>
-    </section>
-
-    <section id="arquitectura">
-      <div class="sec-head">
-        <h2 class="sec-title"><span class="slot-num">02</span> Arquitectura y stack</h2>
-        <p class="sec-sub">Binario ligero, interfaz estática y cero frameworks pesados.</p>
-      </div>
-      <div class="spec-table-wrap">
-        <table class="spec-table">
-          <thead>
-            <tr>
-              <th>Capa</th>
-              <th>Tecnología</th>
-              <th>Detalle técnico</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><span class="pill pill-teal">CORE</span></td>
-              <td>.NET 10 (ASP.NET Core + CLI)</td>
-              <td>0 paquetes NuGet externos. API REST, SSE en tiempo real, importadores universales y servidor MCP sobre stdio.</td>
-            </tr>
-            <tr>
-              <td><span class="pill pill-sky">DATOS</span></td>
-              <td>Disco local o GitHub Data API</td>
-              <td>JSON legible + copias Markdown + miniaturas + adjuntos en <code>/data/vault</code> o en tu repositorio privado.</td>
-            </tr>
-            <tr>
-              <td><span class="pill pill-coral">IA OPCIONAL</span></td>
-              <td>Rust + ONNX Runtime (<code>gliner2-rs</code>)</td>
-              <td>Contenedor sidecar opcional (<code>--profile encoder</code>) en CPU para clasificar colecciones y extraer datos clave.</td>
-            </tr>
-            <tr>
-              <td><span class="pill pill-amber">WEB + PWA</span></td>
-              <td>HTML / CSS / JS plano</td>
-              <td>Cuatro vistas (lista, tarjetas, titulares, moodboard), arrastre a colecciones, búsqueda instantánea y <code>share_target</code> móvil.</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <section id="despliegue">
-      <div class="sec-head">
-        <h2 class="sec-title"><span class="slot-num">03</span> Despliegue en Docker</h2>
-        <p class="sec-sub">Listo en dos comandos; configuración guiada en <code>http://localhost:8765</code>.</p>
-      </div>
-      <div class="deploy-grid">
-        <div class="code-panel">
-          <div class="code-panel-hdr">
-            <span><strong>Arranque rápido</strong> · sin .env obligatorio</span>
-            <button id="btnCopyCmd" type="button" class="key key-sm">copiar</button>
-          </div>
-          <pre><code id="deployCmd">git clone https://github.com/AlPeFe/tsuyu.git
+          <pre><code id="cmdBase">git clone https://github.com/AlPeFe/tsuyu.git
 cd tsuyu
-docker compose up -d
-
-# Opcional: añadir clasificación contextual ONNX en CPU
-docker compose --profile encoder up -d</code></pre>
+docker compose up -d</code></pre>
         </div>
 
-        <div class="code-panel">
-          <div class="code-panel-hdr">
-            <span><strong>Primer acceso</strong> · asistente web</span>
-            <span class="pill pill-teal">:8765</span>
+        <div class="code-box">
+          <div class="code-hdr">
+            <span><strong>Con clasificación contextual ONNX</strong> · sidecar Rust en CPU</span>
+            <button type="button" class="key key-sm" data-copy="cmdEncoder">copiar</button>
           </div>
-          <ol class="steps-list">
-            <li>Abre <strong>http://localhost:8765</strong> (o la IP de tu servidor).</li>
-            <li>Elige <strong>Guardar en local</strong> o pulsa <strong>Conectar con GitHub</strong> (Device Flow con código de un solo uso).</li>
-            <li>Confirma la creación o selección de tu repositorio <strong>privado</strong> y define una clave opcional si lo expones a internet.</li>
-            <li>Importa favoritos de navegador, Instagram, TikTok, X o Raindrop desde <strong>Configuración</strong>.</li>
-          </ol>
+          <pre><code id="cmdEncoder">docker compose --profile encoder up -d</code></pre>
         </div>
-      </div>
-    </section>
 
-    <footer class="footer">
-      <div>alpefe / polaper · 42.8°N · ARC · tsuyu</div>
-      <div class="footer-links">
-        <a href="https://github.com/AlPeFe/tsuyu" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://alpefe.me" target="_blank" rel="noopener">alpefe.me</a>
+        <div class="callout">
+          <strong>Persistencia:</strong> el volumen <code>./data:/data</code> guarda tanto <code>server-settings.json</code> (permisos <code>0600</code>) como la bóveda local <code>/data/vault</code> si eliges modo sin GitHub.
+        </div>
+      </section>
+
+      <!-- 02 -->
+      <section id="primer-arranque" class="wiki-sec">
+        <h2><span class="slot-num">02</span> Primer arranque y bóveda</h2>
+        <p>Al abrir <code>http://localhost:8765</code> (o la IP de tu servidor) en una instalación nueva, Tsuyu muestra el asistente inicial para elegir dónde guardar los datos y si quieres proteger el acceso con clave.</p>
+
+        <div class="shot-frame">
+          <div class="shot-bar">
+            <span class="shot-caption"><span class="led" aria-hidden="true"></span>Asistente de primer arranque — elección entre bóveda local o GitHub privado</span>
+            <span class="pill pill-sky">SETUP</span>
+          </div>
+          <button type="button" class="shot-img-btn" data-zoom="./shots/shot-wizard.png" data-title="Asistente de primer arranque: Guardar en local o Conectar con GitHub">
+            <img src="./shots/shot-wizard.png" alt="Captura del asistente inicial de Tsuyu eligiendo almacenamiento local o GitHub" loading="lazy" />
+          </button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="wiki-table">
+            <thead>
+              <tr>
+                <th>Modo</th>
+                <th>Cómo se conecta</th>
+                <th>Dónde viven los datos</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="pill pill-teal">LOCAL</span></td>
+                <td>1 clic en el asistente, sin cuenta externa.</td>
+                <td><code>/data/vault/</code> en el disco del servidor (escrituras atómicas).</td>
+              </tr>
+              <tr>
+                <td><span class="pill pill-sky">GITHUB DEVICE FLOW</span></td>
+                <td>Código de 8 caracteres en <code>github.com/login/device</code> (sin callback URL ni <code>client_secret</code>).</td>
+                <td>Repositorio <strong>privado</strong> nuevo (aviso y confirmación previa) o existente en tu cuenta.</td>
+              </tr>
+              <tr>
+                <td><span class="pill">GITHUB PAT</span></td>
+                <td>Token clásico (<code>repo</code>) o Fine-Grained PAT (<code>Contents: Read &amp; Write</code>) pegado en el asistente.</td>
+                <td>Repositorio <strong>privado</strong> que elijas.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Estructura de archivos de la bóveda</h3>
+        <div class="code-box">
+          <div class="code-hdr">
+            <span><strong>Esquema idéntico en disco local y GitHub</strong></span>
+            <span>JSON + Markdown</span>
+          </div>
+          <pre><code>vault/
+├── config/               # (o .tsuyu/ en GitHub) config.json, collections.json, filters.json
+├── bookmarks/
+│   ├── index.json        # Índice ligero en RAM para búsqueda instantánea
+│   └── items/&lt;id&gt;.json   # Ficha completa de cada marcador o nota
+├── snapshots/&lt;id&gt;.md     # Copia en Markdown del contenido
+├── thumbnails/&lt;id&gt;.jpg   # Portadas locales cacheadas
+└── attachments/&lt;id&gt;.*    # Imágenes y archivos pegados en notas</code></pre>
+        </div>
+      </section>
+
+      <!-- 03 -->
+      <section id="interfaz-capturas" class="wiki-sec">
+        <h2><span class="slot-num">03</span> Interfaz y capturas</h2>
+        <p>La web es estática (HTML/CSS/JS plano, sin frameworks), soporta tema claro (<code>Putty Stone</code>) y oscuro (<code>Anodized Charcoal</code>), cuatro modos de visualización y arrastre directo de tarjetas sobre las colecciones laterales.</p>
+
+        <div class="shot-frame">
+          <div class="shot-bar">
+            <div class="shot-tabs" role="tablist" aria-label="Galería de capturas">
+              <button type="button" class="shot-tab active" data-shot="./shots/shot-cards.png" data-cap="Tarjetas (Putty Stone) — colecciones, filtros de color y botones + Nota / + Añadir">Tarjetas (Putty)</button>
+              <button type="button" class="shot-tab" data-shot="./shots/shot-detail.png" data-cap="Detalle abierto — nota Markdown con imagen pegada y previsualización en vivo">Detalle + Nota</button>
+              <button type="button" class="shot-tab" data-shot="./shots/shot-moodboard.png" data-cap="Moodboard (Anodized Charcoal) — rejilla visual en tema oscuro">Moodboard (Dark)</button>
+              <button type="button" class="shot-tab" data-shot="./shots/shot-wizard.png" data-cap="Primer arranque — asistente sin .env para elegir Local o GitHub">Asistente inicial</button>
+            </div>
+            <span class="pill">CLIC PARA AMPLIAR</span>
+          </div>
+          <button id="galleryZoomBtn" type="button" class="shot-img-btn" data-zoom="./shots/shot-cards.png" data-title="Tarjetas (Putty Stone) — colecciones, filtros de color y botones + Nota / + Añadir">
+            <img id="galleryImg" src="./shots/shot-cards.png" alt="Captura interactiva de Tsuyu" loading="lazy" />
+          </button>
+          <div id="galleryCaption" class="shot-caption">Tarjetas (Putty Stone) — colecciones, filtros de color y botones + Nota / + Añadir</div>
+        </div>
+
+        <ul class="wiki-list">
+          <li><strong>Cuatro vistas:</strong> <code>lista</code>, <code>tarjetas</code>, <code>titulares</code> (una línea compacta) y <code>moodboard</code> (rejilla visual 4:3).</li>
+          <li><strong>Colecciones solo para mostrar:</strong> estar dentro de una colección no fuerza el destino al añadir; eliges colección al crear o dejas que se clasifique automáticamente. Puedes mover elementos desde el detalle o arrastrándolos a la barra lateral.</li>
+          <li><strong>Atajos de teclado:</strong> <code>/</code> enfoca el buscador, <code>n</code> abre el añadido rápido, <code>r</code> sincroniza y <code>Esc</code> cierra modales o el detalle.</li>
+        </ul>
+      </section>
+
+      <!-- 04 -->
+      <section id="notas-adjuntos" class="wiki-sec">
+        <h2><span class="slot-num">04</span> Notas, imágenes y adjuntos</h2>
+        <p>Pulsa <code>+ Nota</code> en la barra superior para crear notas manuales en Markdown. Tanto en el modal de creación como en el panel de detalle puedes pegar capturas del portapapeles o adjuntar ficheros.</p>
+
+        <div class="shot-thumbs">
+          <div class="shot-frame">
+            <div class="shot-bar"><span class="shot-caption">Detalle con nota Markdown e imagen pegada</span></div>
+            <button type="button" class="shot-img-btn" data-zoom="./shots/shot-detail.png" data-title="Panel de detalle con nota Markdown, botón adjuntar y vista previa de imagen pegada">
+              <img src="./shots/shot-detail.png" alt="Panel de detalle de nota con imagen adjunta" loading="lazy" />
+            </button>
+          </div>
+          <div class="shot-frame">
+            <div class="shot-bar"><span class="shot-caption">Vista Moodboard en modo oscuro</span></div>
+            <button type="button" class="shot-img-btn" data-zoom="./shots/shot-moodboard.png" data-title="Vista Moodboard en tema oscuro Anodized Charcoal">
+              <img src="./shots/shot-moodboard.png" alt="Vista Moodboard de Tsuyu en tema oscuro" loading="lazy" />
+            </button>
+          </div>
+        </div>
+
+        <ul class="wiki-list">
+          <li><strong>Pegar (<code>Ctrl+V</code>):</strong> intercepta imágenes del portapapeles, las sube a <code>POST /api/attachments</code> e inserta <code>![imagen](/api/attachments/...)</code> en el cursor.</li>
+          <li><strong>Arrastrar o botón <code>📎 adjuntar</code>:</strong> admite imágenes, PDF, Markdown, texto, JSON, CSV o ZIP hasta <strong>8 MB</strong> por archivo.</li>
+          <li><strong>Portada automática:</strong> en notas sin URL, la primera imagen pegada se usa automáticamente como portada de la tarjeta.</li>
+        </ul>
+      </section>
+
+      <!-- 05 -->
+      <section id="captura-movil" class="wiki-sec">
+        <h2><span class="slot-num">05</span> Captura móvil (PWA) y redes</h2>
+        <p>Tsuyu incluye extractores nativos sin dependencias para leer título, portada y descripción de redes sociales, además de manifest PWA para compartir enlaces desde el móvil.</p>
+        <div class="table-wrap">
+          <table class="wiki-table">
+            <thead>
+              <tr>
+                <th>Plataforma / Origen</th>
+                <th>Mecanismo</th>
+                <th>Qué extrae</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="pill pill-coral">YOUTUBE</span></td>
+                <td>oEmbed + <code>yt-dlp</code> opcional</td>
+                <td>Título, canal, portada <code>hqdefault</code>, duración y copia Markdown.</td>
+              </tr>
+              <tr>
+                <td><span class="pill">X / TWITTER</span></td>
+                <td>FxTwitter API + fallback oEmbed</td>
+                <td>Autor, texto del hilo/post, enlaces e imagen principal.</td>
+              </tr>
+              <tr>
+                <td><span class="pill pill-amber">TIKTOK / IG</span></td>
+                <td>oEmbed + <code>yt-dlp</code> + fallback OG</td>
+                <td>Descripción, creador y miniatura (con fallback limpio a OpenGraph).</td>
+              </tr>
+              <tr>
+                <td><span class="pill pill-teal">PWA MÓVIL</span></td>
+                <td><code>manifest.webmanifest</code> + <code>share_target</code></td>
+                <td>Instala desde Chrome/Edge en Android y comparte cualquier enlace directo a Tsuyu.</td>
+              </tr>
+              <tr>
+                <td><span class="pill pill-sky">IMPORTADORES</span></td>
+                <td>Configuración → Importar</td>
+                <td>Favoritos HTML de navegador, exports de Instagram/TikTok/X, notas <code>.md</code> y Raindrop <code>.csv</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 06 -->
+      <section id="clasificacion-onnx" class="wiki-sec">
+        <h2><span class="slot-num">06</span> Clasificación contextual en CPU</h2>
+        <p>Si arrancas con <code>--profile encoder</code>, el servicio <code>tsuyu-encoder</code> ejecuta <code>gliner2-rs</code> (Rust + ONNX Runtime) sobre CPU en red interna (puerto <code>8081</code>).</p>
+        <ul class="wiki-list">
+          <li><strong>Sin GPU ni cuotas de API:</strong> funciona completamente en local; si no lo levantas, Tsuyu usa heurísticas locales ligeras sin fallar.</li>
+          <li><strong>Sigmoides independientes por colección:</strong> evalúa cada colección que hayas creado usando su nombre y descripción opcional; si un enlace no encaja claramente con ninguna, lo deja en <code>Todos</code> sin forzar categorías falsas.</li>
+          <li><strong>Extracción estructurada:</strong> detecta datos útiles según el tipo de contenido (plato, ingredientes, lugar, herramienta, fechas) y los muestra en el detalle.</li>
+        </ul>
+      </section>
+
+      <!-- 07 -->
+      <section id="api-mcp" class="wiki-sec">
+        <h2><span class="slot-num">07</span> API REST, SSE y MCP</h2>
+        <p>Toda la interfaz consume la API REST local bajo <code>/api/*</code>. Si defines clave de acceso, se envía como <code>Authorization: Bearer &lt;clave&gt;</code> (o <code>?key=</code> para imágenes y SSE).</p>
+        <div class="table-wrap">
+          <table class="wiki-table">
+            <thead>
+              <tr>
+                <th>Endpoint</th>
+                <th>Función</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>GET /api/health</code></td><td>Estado público del servicio, modo de almacenamiento (<code>local</code> / <code>github</code>) y trabajos en cola.</td></tr>
+              <tr><td><code>GET /api/state</code></td><td>Estado completo desde caché en RAM (colecciones, filtros, configuración e índice).</td></tr>
+              <tr><td><code>GET /api/events</code></td><td>Stream Server-Sent Events (<code>queue</code>, <code>state_updated</code>, <code>error</code>) para actualización en tiempo real.</td></tr>
+              <tr><td><code>POST /api/bookmarks</code></td><td>Guarda enlace o nota; con <code>async: true</code> responde al instante y procesa metadatos/sync en segundo plano.</td></tr>
+              <tr><td><code>PUT / DELETE /api/bookmarks/{id}</code></td><td>Edita, mueve de colección, envía a papelera o borra definitivamente (<code>?permanent=true</code>).</td></tr>
+              <tr><td><code>POST / GET /api/attachments</code></td><td>Sube y sirve imágenes o archivos adjuntos de notas (hasta 8 MB, caché en RAM).</td></tr>
+              <tr><td><code>POST / DELETE /api/collections</code></td><td>Crea colecciones o las elimina devolviendo sus elementos a <code>Todos</code>.</td></tr>
+              <tr><td><code>POST /api/setup/*</code></td><td>Endpoints del asistente inicial (<code>/local</code>, <code>/github/device/start</code>, <code>/poll</code>, <code>/verify-token</code>, <code>/complete</code>).</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>El binario incluye también servidor <strong>MCP</strong> por <code>stdio</code> (<code>tsuyu mcp</code>) para consultar, guardar y organizar tu archivo desde agentes de IA.</p>
+      </section>
+
+      <!-- 08 -->
+      <section id="referencia-config" class="wiki-sec">
+        <h2><span class="slot-num">08</span> Variables de entorno y archivos</h2>
+        <p>Ninguna variable es obligatoria: si las omites, Tsuyu usa la configuración persistida por el asistente web en <code>/data/server-settings.json</code>. Si las defines en Docker, tienen prioridad.</p>
+        <div class="table-wrap">
+          <table class="wiki-table">
+            <thead>
+              <tr>
+                <th>Variable</th>
+                <th>Por defecto</th>
+                <th>Descripción</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>TSUYU_DATA_DIR</code></td><td><code>/data</code></td><td>Directorio persistente para <code>server-settings.json</code> y la bóveda local <code>vault/</code>.</td></tr>
+              <tr><td><code>TSUYU_STORAGE</code></td><td>*(asistente)*</td><td>Fuerza modo <code>local</code> si no quieres usar el asistente web.</td></tr>
+              <tr><td><code>TSUYU_REPO</code></td><td>*(asistente)*</td><td>Repositorio privado en formato <code>usuario/tsuyu-vault</code> (si usas <code>.env</code>).</td></tr>
+              <tr><td><code>TSUYU_GITHUB_TOKEN</code></td><td>*(asistente)*</td><td>Token de GitHub (solo si prefieres configurarlo por entorno en vez del asistente).</td></tr>
+              <tr><td><code>TSUYU_GITHUB_CLIENT_ID</code></td><td><code>Ov23li…</code></td><td>Client ID público de la OAuth App para Device Flow (ya preconfigurado por defecto).</td></tr>
+              <tr><td><code>TSUYU_API_KEY</code></td><td>*(vacío)*</td><td>Clave opcional para proteger acceso web/API cuando expones la instancia fuera de LAN.</td></tr>
+              <tr><td><code>TSUYU_ENCODER_URL</code></td><td>*(vacío)*</td><td>URL del sidecar ONNX, p. ej. <code>http://tsuyu-encoder:8081</code>.</td></tr>
+              <tr><td><code>TSUYU_PORT</code></td><td><code>8765</code></td><td>Puerto expuesto por Docker Compose en el host.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <footer class="wiki-footer">
+        <div>alpefe / polaper · 42.8°N · ARC · tsuyu</div>
+        <div class="wiki-footer-links">
+          <a href="https://github.com/AlPeFe/tsuyu" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://alpefe.me" target="_blank" rel="noopener">alpefe.me</a>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Vista ampliada de captura">
+    <div class="lightbox-inner">
+      <div class="lightbox-bar">
+        <span id="lightboxTitle"></span>
+        <button id="lightboxClose" type="button" class="key key-sm">cerrar (esc)</button>
       </div>
-    </footer>
-  </main>
+      <img id="lightboxImg" src="" alt="" />
+    </div>
+  </div>
 
   <script>
     (() => {
@@ -262,7 +405,6 @@ docker compose --profile encoder up -d</code></pre>
         root.dataset.theme = t;
         btnTheme.textContent = t === "dark" ? "dark" : "putty";
       }
-
       applyTheme(initial);
       btnTheme.addEventListener("click", () => {
         const next = root.dataset.theme === "dark" ? "light" : "dark";
@@ -270,27 +412,90 @@ docker compose --profile encoder up -d</code></pre>
         applyTheme(next);
       });
 
-      const stage = document.getElementById("previewStage");
-      const tabs = Array.from(document.querySelectorAll(".preview-tab"));
-      for (const tab of tabs) {
+      // Mobile sidebar drawer
+      const sidebar = document.getElementById("wikiSidebar");
+      const backdrop = document.getElementById("wikiBackdrop");
+      const btnMenu = document.getElementById("btnWikiMenu");
+      function closeMenu() { sidebar.classList.remove("open"); backdrop.classList.remove("open"); }
+      btnMenu.addEventListener("click", () => {
+        sidebar.classList.toggle("open");
+        backdrop.classList.toggle("open");
+      });
+      backdrop.addEventListener("click", closeMenu);
+
+      // TOC filter + shortcut /
+      const filterInput = document.getElementById("wikiFilter");
+      const tocLinks = Array.from(document.querySelectorAll(".toc-link"));
+      filterInput.addEventListener("input", () => {
+        const q = filterInput.value.trim().toLowerCase();
+        for (const a of tocLinks) {
+          const hay = `${a.textContent} ${a.dataset.kw || ""}`.toLowerCase();
+          a.hidden = Boolean(q && !hay.includes(q));
+        }
+      });
+      for (const a of tocLinks) a.addEventListener("click", closeMenu);
+
+      // Scroll-spy active section
+      const sections = tocLinks.map((a) => document.querySelector(a.getAttribute("href"))).filter(Boolean);
+      const observer = new IntersectionObserver((entries) => {
+        const visible = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (!visible.length) return;
+        const id = `#${visible[0].target.id}`;
+        for (const a of tocLinks) a.classList.toggle("active", a.getAttribute("href") === id);
+      }, { rootMargin: "-15% 0px -70% 0px", threshold: 0.01 });
+      for (const sec of sections) observer.observe(sec);
+
+      // Interactive screenshot gallery tabs
+      const galleryImg = document.getElementById("galleryImg");
+      const galleryCap = document.getElementById("galleryCaption");
+      const galleryZoom = document.getElementById("galleryZoomBtn");
+      const shotTabs = Array.from(document.querySelectorAll(".shot-tab"));
+      for (const tab of shotTabs) {
         tab.addEventListener("click", () => {
-          for (const t of tabs) {
-            const active = t === tab;
-            t.classList.toggle("active", active);
-            t.setAttribute("aria-selected", active ? "true" : "false");
-          }
-          stage.className = `preview-stage mode-${tab.dataset.mode}`;
+          for (const t of shotTabs) t.classList.toggle("active", t === tab);
+          galleryImg.src = tab.dataset.shot;
+          galleryCap.textContent = tab.dataset.cap;
+          galleryZoom.dataset.zoom = tab.dataset.shot;
+          galleryZoom.dataset.title = tab.dataset.cap;
         });
       }
 
-      const btnCopy = document.getElementById("btnCopyCmd");
-      const deployCmd = document.getElementById("deployCmd");
-      btnCopy.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(deployCmd.textContent.trim());
-          btnCopy.textContent = "copiado";
-          setTimeout(() => { btnCopy.textContent = "copiar"; }, 1800);
-        } catch {}
+      // Lightbox zoom
+      const lightbox = document.getElementById("lightbox");
+      const lbImg = document.getElementById("lightboxImg");
+      const lbTitle = document.getElementById("lightboxTitle");
+      function closeLightbox() { lightbox.classList.remove("open"); }
+      for (const btn of document.querySelectorAll("[data-zoom]")) {
+        btn.addEventListener("click", () => {
+          lbImg.src = btn.dataset.zoom;
+          lbImg.alt = btn.dataset.title || "";
+          lbTitle.textContent = btn.dataset.title || "";
+          lightbox.classList.add("open");
+        });
+      }
+      document.getElementById("lightboxClose").addEventListener("click", closeLightbox);
+      lightbox.addEventListener("click", (e) => { if (e.target === lightbox) closeLightbox(); });
+
+      // Copy buttons
+      for (const btn of document.querySelectorAll("[data-copy]")) {
+        btn.addEventListener("click", async () => {
+          const target = document.getElementById(btn.dataset.copy);
+          if (!target) return;
+          try {
+            await navigator.clipboard.writeText(target.textContent.trim());
+            const orig = btn.textContent;
+            btn.textContent = "copiado";
+            setTimeout(() => { btn.textContent = orig; }, 1600);
+          } catch {}
+        });
+      }
+
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") { closeLightbox(); closeMenu(); }
+        if (e.key === "/" && !e.target.matches("input, textarea")) {
+          e.preventDefault();
+          filterInput.focus();
+        }
       });
     })();
   </script>

@@ -984,6 +984,8 @@ public static class WebServer
 
                 if (body["fileKind"]?.GetValue<string>() is string fk && !string.IsNullOrWhiteSpace(fk))
                     bm.FileKind = fk.Trim().ToLowerInvariant();
+                if (string.IsNullOrWhiteSpace(bm.Cover) && ExtractFirstNoteImageUrl(bm.Note) is string syncNoteImg)
+                    bm.Cover = syncNoteImg;
             }
 
             if (!string.IsNullOrWhiteSpace(hlText))
