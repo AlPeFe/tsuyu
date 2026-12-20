@@ -177,6 +177,38 @@ public static class Models
             : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(url)))[..16];
 
     /// <summary>
+    /// Builds a clean searchable plain-text excerpt from a Markdown note body,
+    /// stripping inline attachment image syntax while keeping readable text.
+    /// </summary>
+    public static string BuildNoteExcerpt(string? note, int maxLen = 240)
+    {
+        if (string.IsNullOrWhiteSpace(note)) return "";
+        var s = Regex.Replace(note, @"!\[[^\]]*\]\([^)]+\)", " ");
+        s = Regex.Replace(s, @"\[([^\]]+)\]\(/api/attachments/[^)]+\)", "$1");
+        s = Regex.Replace(s, @"[`*_#>]+", " ");
+        s = Regex.Replace(s, @"\s+", " ").Trim();
+        if (s.Length <= maxLen) return s;
+        return s[..(maxLen - 1)].TrimEnd() + "…";
+    }
+
+    /// <summary>
+    /// Extracts distinct attachment filenames referenced via `/api/attachments/&lt;file&gt;` in a note.
+    /// </summary>
+    public static List<string> ExtractAttachmentFilenames(string? note)
+    {
+        if (string.IsNullOrWhiteSpace(note)) return [];
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match m in Regex.Matches(note, @"/api/attachments/([A-Za-z0-9_.\-]+)"))
+        {
+            var safe = Path.GetFileName(m.Groups[1].Value);
+            if (!string.IsNullOrWhiteSpace(safe) && seen.Add(safe))
+                list.Add(safe);
+        }
+        return list;
+    }
+
+    /// <summary>
     /// Default vault configuration. Classification always runs on CPU via the local Rust/ONNX
     /// contextual encoder (<c>TSUYU_ENCODER_URL</c>) with local heuristic rules as fallback.
     /// </summary>

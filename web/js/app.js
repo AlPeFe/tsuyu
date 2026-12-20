@@ -414,7 +414,8 @@ function renderSidebar() {
               <span class="nav-label">${esc(c.title)}</span>
               <span class="nav-count">${cnt}</span>
             </button>
-            <button type="button" class="col-del" data-del-col="${esc(c.id)}" data-del-title="${esc(c.title)}" title="Eliminar colección">×</button>
+            <button type="button" class="col-act col-edit" data-edit-col="${esc(c.id)}" title="Editar colección">✎</button>
+            <button type="button" class="col-act col-del" data-del-col="${esc(c.id)}" data-del-title="${esc(c.title)}" title="Eliminar colección">×</button>
           </div>`;
         })
         .join("")
@@ -1367,7 +1368,7 @@ function openNewColModal() {
       <div class="field"><label>nombre</label><input id="cTitle" class="input" placeholder="Recetas" /></div>
     </div>
     <div class="field"><label>pill de color</label><select id="cPill" class="select">${pills.map((p) => `<option value="${p}">${p}</option>`).join("")}</select></div>
-    <div class="field"><label>descripción (opcional)</label><input id="cDesc" class="input" placeholder="Cocina, platos, ingredientes, cenas…" /></div>
+    <div class="field"><label>descripción (guía la clasificación en CPU)</label><input id="cDesc" class="input" placeholder="Cocina, platos, ingredientes, cenas…" /></div>
     <div class="row-end"><button id="cSave" class="key key-accent">crear</button></div>
   `);
   $("mX").onclick = closeModal;
@@ -1383,6 +1384,43 @@ function openNewColModal() {
     toast(`colección "${title}" creada`);
     closeModal();
     await syncState();
+  });
+}
+
+function openEditColModal(col) {
+  if (!col) return;
+  const pills = ["teal", "violet", "sky", "amber", "coral", "lime"];
+  openModal(`
+    <div class="modal-hdr"><h2>editar colección</h2><button id="mX" class="key key-sm">x</button></div>
+    <div class="row">
+      <div class="field" style="flex:0 0 84px"><label>código</label><input id="ecIcon" class="input" value="${esc(col.icon || "ARC")}" maxlength="4" /></div>
+      <div class="field"><label>nombre</label><input id="ecTitle" class="input" value="${esc(col.title || "")}" /></div>
+    </div>
+    <div class="field"><label>pill de color</label><select id="ecPill" class="select">${pills.map((p) => `<option value="${p}" ${(col.pill || "teal") === p ? "selected" : ""}>${p}</option>`).join("")}</select></div>
+    <div class="field"><label>descripción (guía la clasificación en CPU)</label><input id="ecDesc" class="input" value="${esc(col.description || "")}" placeholder="Palabras clave o temas de esta colección…" /></div>
+    <div class="row-end"><button id="ecSave" class="key key-accent">guardar</button></div>
+  `);
+  $("mX").onclick = closeModal;
+  $("ecSave").onclick = () => withButtonBusy($("ecSave"), "guardando…", async () => {
+    const title = $("ecTitle").value.trim();
+    if (!title) { toast("el nombre no puede estar vacío"); return; }
+    const payload = {
+      title,
+      icon: $("ecIcon").value.trim().toUpperCase() || "ARC",
+      pill: $("ecPill").value,
+      description: $("ecDesc").value.trim(),
+      async: true,
+    };
+    const res = await api(`/api/collections/${encodeURIComponent(col.id)}`, {
+      method: "PUT",
+      label: "guardando…",
+      body: payload,
+    });
+    const updated = res?.collection || { ...col, ...payload };
+    state.collections = state.collections.map((c) => (c.id === col.id ? { ...c, ...updated } : c));
+    renderAll();
+    toast(`colección "${title}" actualizada`);
+    closeModal();
   });
 }
 
@@ -1518,6 +1556,13 @@ function bindEvents() {
 
   $("systemNav").onclick = (e) => { const b = e.target.closest("[data-view]"); if (b) switchView(b.dataset.view); };
   $("collectionsNav").onclick = async (e) => {
+    const editBtn = e.target.closest("[data-edit-col]");
+    if (editBtn) {
+      e.stopPropagation();
+      const col = state.collections.find((c) => c.id === editBtn.dataset.editCol);
+      if (col) openEditColModal(col);
+      return;
+    }
     const delBtn = e.target.closest("[data-del-col]");
     if (delBtn) {
       e.stopPropagation();

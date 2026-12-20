@@ -885,6 +885,8 @@ public static class WebServer
 
                         if (!string.IsNullOrWhiteSpace(itemSrcOverride)) bm.Source = itemSrcOverride.Trim().ToLowerInvariant();
                         if (!string.IsNullOrWhiteSpace(fileKindOverride)) bm.FileKind = fileKindOverride.Trim().ToLowerInvariant();
+                        if (string.IsNullOrEmpty(bm.Url) && string.IsNullOrWhiteSpace(bm.Excerpt) && !string.IsNullOrWhiteSpace(bm.Note))
+                            bm.Excerpt = Models.BuildNoteExcerpt(bm.Note);
                         if (string.IsNullOrWhiteSpace(bm.Cover) && ExtractFirstNoteImageUrl(bm.Note) is string noteImg)
                             bm.Cover = noteImg;
                     }
@@ -973,8 +975,10 @@ public static class WebServer
                             if (bgOrgTask.Result is { } bgSugg)
                             {
                                 var prevCol = latestBm.CollectionId;
+                                bool userAlreadyMoved = !string.IsNullOrWhiteSpace(prevCol) &&
+                                    !prevCol.Equals("unsorted", StringComparison.OrdinalIgnoreCase);
                                 AgentEngine.ApplyOrganize(latestBm, bgSugg);
-                                if (hadExplicitCol) latestBm.CollectionId = prevCol;
+                                if (hadExplicitCol || userAlreadyMoved) latestBm.CollectionId = prevCol;
                             }
 
                             var bgSnapMd = explicitSnapMd ?? bgMeta?.SnapshotMarkdown;
@@ -995,7 +999,7 @@ public static class WebServer
                                 latestBm.ThumbnailPath = $"thumbnails/{latestBm.Id}.{bgThumbExt}";
                                 bgThumbs = new() { [latestBm.ThumbnailPath] = bgThumbBytes };
                                 var mime = bgThumbExt switch { "png" => "image/png", "webp" => "image/webp", _ => "image/jpeg" };
-                                thumbnailCache[latestBm.Id] = (bgThumbBytes, mime);
+                                CacheThumbnailBounded(latestBm.Id, bgThumbBytes, mime);
                             }
 
                             UpdateCachedItems([latestBm], newHeadSha: null);
@@ -1055,7 +1059,13 @@ public static class WebServer
                 updatedExisting = true;
                 bm = await store.GetBookmarkAsync(existingEntry.Id, ct) ?? Models.MakeBookmark(normUrl);
                 if (!string.IsNullOrWhiteSpace(rawTitle)) bm.Title = rawTitle;
-                if (body["excerpt"]?.GetValue<string>() is string ex) bm.Excerpt = ex.Trim();
+                var oldAutoExcerpt = string.IsNullOrEmpty(bm.Url) ? Models.BuildNoteExcerpt(bm.Note) : "";
+                bool explicitExcerptProvided = false;
+                if (body["excerpt"]?.GetValue<string>() is string ex)
+                {
+                    bm.Excerpt = ex.Trim();
+                    explicitExcerptProvided = !string.IsNullOrWhiteSpace(bm.Excerpt) && bm.Excerpt != oldAutoExcerpt;
+                }
                 if (body["note"]?.GetValue<string>() is string n)
                 {
                     bm.Note = n.Trim();
@@ -1064,6 +1074,8 @@ public static class WebServer
                         var noteImg = ExtractFirstNoteImageUrl(bm.Note);
                         if (!string.IsNullOrEmpty(noteImg)) bm.Cover = noteImg;
                         else if (bm.Cover.StartsWith("/api/attachments/", StringComparison.Ordinal)) bm.Cover = "";
+                        if (!explicitExcerptProvided && (string.IsNullOrWhiteSpace(bm.Excerpt) || bm.Excerpt == oldAutoExcerpt))
+                            bm.Excerpt = Models.BuildNoteExcerpt(bm.Note);
                     }
                 }
                 if (body["collectionId"]?.GetValue<string>() is string col && !string.IsNullOrWhiteSpace(col)) bm.CollectionId = col.Trim();
@@ -1110,6 +1122,8 @@ public static class WebServer
 
                 if (body["fileKind"]?.GetValue<string>() is string fk && !string.IsNullOrWhiteSpace(fk))
                     bm.FileKind = fk.Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(bm.Url) && string.IsNullOrWhiteSpace(bm.Excerpt) && !string.IsNullOrWhiteSpace(bm.Note))
+                    bm.Excerpt = Models.BuildNoteExcerpt(bm.Note);
                 if (string.IsNullOrWhiteSpace(bm.Cover) && ExtractFirstNoteImageUrl(bm.Note) is string syncNoteImg)
                     bm.Cover = syncNoteImg;
             }
@@ -1210,7 +1224,13 @@ public static class WebServer
                     bm.Domain = Models.ExtractDomain(bm.Url);
                     bm.Source = Models.InferSourceFromUrl(bm.Url, bm.Type);
                 }
-                if (body["excerpt"]?.GetValue<string>() is string ex) bm.Excerpt = ex.Trim();
+                var oldAutoExcerpt = string.IsNullOrEmpty(bm.Url) ? Models.BuildNoteExcerpt(bm.Note) : "";
+                bool explicitExcerptProvided = false;
+                if (body["excerpt"]?.GetValue<string>() is string ex)
+                {
+                    bm.Excerpt = ex.Trim();
+                    explicitExcerptProvided = !string.IsNullOrWhiteSpace(bm.Excerpt) && bm.Excerpt != oldAutoExcerpt;
+                }
                 if (body["note"]?.GetValue<string>() is string n)
                 {
                     bm.Note = n.Trim();
@@ -1219,6 +1239,8 @@ public static class WebServer
                         var noteImg = ExtractFirstNoteImageUrl(bm.Note);
                         if (!string.IsNullOrEmpty(noteImg)) bm.Cover = noteImg;
                         else if (bm.Cover.StartsWith("/api/attachments/", StringComparison.Ordinal)) bm.Cover = "";
+                        if (!explicitExcerptProvided && (string.IsNullOrWhiteSpace(bm.Excerpt) || bm.Excerpt == oldAutoExcerpt))
+                            bm.Excerpt = Models.BuildNoteExcerpt(bm.Note);
                     }
                 }
                 if (body["collectionId"]?.GetValue<string>() is string c) bm.CollectionId = c.Trim();
@@ -1448,6 +1470,11 @@ public static class WebServer
                 {
                     if (permanent == true)
                     {
+                        if (bookmarkCache.TryGetValue(id, out var delBm))
+                        {
+                            foreach (var att in Models.ExtractAttachmentFilenames(delBm.Note))
+                                attachmentCache.TryRemove(att, out _);
+                        }
                         UpdateCachedItems([], newHeadSha: null, removePermanentId: id);
                     }
                     else if (cachedState?["items"] is JsonArray arr)
@@ -1475,6 +1502,11 @@ public static class WebServer
                 }
 
                 using var store = OpenStore();
+                if (permanent == true && bookmarkCache.TryGetValue(id, out var syncDelBm))
+                {
+                    foreach (var att in Models.ExtractAttachmentFilenames(syncDelBm.Note))
+                        attachmentCache.TryRemove(att, out _);
+                }
                 var commit = await store.DeleteBookmarkAsync(id, permanent == true, ct);
                 if (permanent == true) UpdateCachedItems([], commit.CommitSha, removePermanentId: id);
                 else InvalidateCache();
@@ -1734,6 +1766,65 @@ public static class WebServer
 
                 using var store = OpenStore();
                 var commit = await store.SaveCollectionsAsync(cols, $"collection: create {col.Id}", ct);
+                if (cachedState is not null) cachedState["headSha"] = commit.CommitSha;
+                return Results.Ok(new { collection = col, commit });
+            }
+            finally { vaultLock.Release(); }
+        }));
+
+        app.MapPut("/api/collections/{id}", async (string id, HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
+        {
+            var body = (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject()
+                       ?? throw new TsuyuException("Payload de colección inválido");
+            bool runAsync = body["async"]?.GetValue<bool>() ?? false;
+
+            await vaultLock.WaitAsync(ct);
+            try
+            {
+                var st = cachedState;
+                List<CollectionItem> cols;
+                if (st?["collections"] is JsonArray ca)
+                    cols = JsonSerializer.Deserialize<List<CollectionItem>>(ca.ToJsonString(), JsonDefaults.Indented) ?? [];
+                else
+                {
+                    using var loadStore = OpenStore();
+                    cols = await loadStore.GetCollectionsAsync(ct);
+                }
+
+                var col = cols.FirstOrDefault(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase))
+                          ?? throw new TsuyuException($"Colección no encontrada: {id}");
+
+                if (body["title"]?.GetValue<string>() is string t && !string.IsNullOrWhiteSpace(t)) col.Title = t.Trim();
+                if (body["icon"]?.GetValue<string>() is string ic && !string.IsNullOrWhiteSpace(ic)) col.Icon = ic.Trim().ToUpperInvariant();
+                if (body["pill"]?.GetValue<string>() is string pl && !string.IsNullOrWhiteSpace(pl)) col.Pill = pl.Trim().ToLowerInvariant();
+                if (body["description"]?.GetValue<string>() is string desc) col.Description = desc.Trim();
+
+                if (cachedState is not null)
+                {
+                    cachedState["collections"] = JsonSerializer.SerializeToNode(cols, JsonDefaults.Indented);
+                    cachedStateAt = DateTimeOffset.UtcNow;
+                }
+
+                if (runAsync)
+                {
+                    var colsCopy = JsonSerializer.Deserialize<List<CollectionItem>>(JsonSerializer.Serialize(cols, JsonDefaults.Compact), JsonDefaults.Compact)!;
+                    EnqueueBackground("guardando…", async () =>
+                    {
+                        using var bgStore = OpenStore();
+                        var bgCommit = await bgStore.SaveCollectionsAsync(colsCopy, $"collection: update {col.Id}", CancellationToken.None);
+                        await vaultLock.WaitAsync(CancellationToken.None);
+                        try
+                        {
+                            if (cachedState is not null) cachedState["headSha"] = bgCommit.CommitSha;
+                        }
+                        finally { vaultLock.Release(); }
+                        BroadcastEvent(new { type = "state_updated", headSha = bgCommit.CommitSha });
+                    });
+                    return Results.Ok(new { collection = col, queued = true });
+                }
+
+                using var store = OpenStore();
+                var commit = await store.SaveCollectionsAsync(cols, $"collection: update {col.Id}", ct);
                 if (cachedState is not null) cachedState["headSha"] = commit.CommitSha;
                 return Results.Ok(new { collection = col, commit });
             }

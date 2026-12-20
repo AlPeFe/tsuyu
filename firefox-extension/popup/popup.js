@@ -93,15 +93,27 @@ async function init() {
 
   try { $("hostPill").textContent = new URL(srv.serverUrl).host; } catch { $("hostPill").textContent = "OK"; }
 
+  function renderCollectionSelect(cols) {
+    const prev = $("pCol").value;
+    $("pCol").innerHTML = `<option value="">Automático (IA)</option>` +
+      (cols || []).map((c) => `<option value="${c.id}">${c.title}</option>`).join("");
+    if (prev && (cols || []).some((c) => c.id === prev)) $("pCol").value = prev;
+  }
+
   let cache = await getCachedState();
   if (!cache.syncedAt) {
     setMsg("sincronizando…");
     try { cache = await syncState(); setMsg(""); }
     catch (err) { setMsg(`error: ${err.message}`, "err"); }
+  } else {
+    // Silent background refresh so newly created/edited collections show up immediately
+    syncState().then((fresh) => {
+      cache = fresh;
+      renderCollectionSelect(fresh.collections);
+    }).catch(() => {});
   }
 
-  $("pCol").innerHTML = `<option value="">Automático (IA)</option>` +
-    (cache.collections || []).map((c) => `<option value="${c.id}">${c.title}</option>`).join("");
+  renderCollectionSelect(cache.collections);
 
   const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
   currentTab = tab || null;

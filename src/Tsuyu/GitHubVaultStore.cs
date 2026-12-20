@@ -22,6 +22,13 @@ public sealed record CommitResult(string CommitSha, string Message, IReadOnlyLis
 public sealed class GitHubVaultStore : IVaultStore
 {
     public const string ConfigDir = ".tsuyu";
+    private static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(30),
+    };
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private JsonObject? _repoMeta;
@@ -50,8 +57,8 @@ public sealed class GitHubVaultStore : IVaultStore
         Branch = string.IsNullOrWhiteSpace(branch) ? "main" : branch.Trim();
         ApiBase = (apiBase ?? Environment.GetEnvironmentVariable("TSUYU_API_BASE") ?? "https://api.github.com").TrimEnd('/');
         RequirePrivate = requirePrivate;
-        _ownsHttp = httpClient is null;
-        _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        _ownsHttp = false;
+        _http = httpClient ?? SharedHttp;
     }
 
     public void Dispose()
@@ -576,6 +583,8 @@ public sealed class GitHubVaultStore : IVaultStore
             files[bm.SnapshotPath!] = null;
         if (!string.IsNullOrWhiteSpace(bm.ThumbnailPath))
             files[bm.ThumbnailPath!] = null;
+        foreach (var att in Models.ExtractAttachmentFilenames(bm.Note))
+            files[$"attachments/{att}"] = null;
 
         return await CommitFilesAsync(files, $"bookmark: permanently delete {id}", ct);
     }
