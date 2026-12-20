@@ -76,20 +76,19 @@ public class Phase4EncoderIntegrationTests
     }
 
     [Fact]
-    public void ResolveEncoderUrl_RespectsEnvAndConfig()
+    public void ResolveEncoderUrl_OnlyTrustsEnvironmentVariableNotMutableConfig()
     {
         var cfg = Models.DefaultConfig();
         Assert.Equal("http://tsuyu-encoder:8081", AgentEngine.ResolveEncoderUrl(cfg, envOverride: "http://tsuyu-encoder:8081/"));
 
+        // Mutable config.json must NOT override encoder URL (prevents config-driven SSRF)
         cfg["agent"]!["encoder"] = new JsonObject
         {
             ["enabled"] = true,
-            ["baseUrl"] = "http://127.0.0.1:8081/",
+            ["baseUrl"] = "http://169.254.169.254/",
         };
-        Assert.Equal("http://127.0.0.1:8081", AgentEngine.ResolveEncoderUrl(cfg, envOverride: ""));
-
-        cfg["agent"]!["encoder"]!["enabled"] = false;
         Assert.Null(AgentEngine.ResolveEncoderUrl(cfg, envOverride: ""));
+        Assert.Null(AgentEngine.ResolveEncoderUrl(cfg, envOverride: "file:///etc/passwd"));
     }
 
     [Fact]

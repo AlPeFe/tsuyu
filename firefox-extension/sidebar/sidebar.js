@@ -17,9 +17,19 @@ function thumbFor(i) {
   return i.cover || "";
 }
 
+function safeHref(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return "#";
+  try {
+    const u = new URL(s);
+    if (u.protocol === "http:" || u.protocol === "https:") return u.toString();
+  } catch {}
+  return "#";
+}
+
 function hrefFor(i) {
-  if (i.url) return i.url;
-  return (srvCfg.serverUrl || "").replace(/\/+$/, "") || "#";
+  if (i.url) return safeHref(i.url);
+  return safeHref((srvCfg.serverUrl || "").replace(/\/+$/, ""));
 }
 
 function render() {

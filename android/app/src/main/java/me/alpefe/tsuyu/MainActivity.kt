@@ -96,8 +96,9 @@ class MainActivity : Activity() {
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            allowFileAccess = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            allowFileAccess = false
+            allowContentAccess = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             loadWithOverviewMode = true
             useWideViewPort = true
         }
@@ -126,7 +127,7 @@ class MainActivity : Activity() {
                 if (apiKey.isNotEmpty() && view != null) {
                     val escaped = apiKey.replace("\\", "\\\\").replace("'", "\\'")
                     view.evaluateJavascript(
-                        "try{if(localStorage.getItem('tsuyu_api_key')!=='$escaped'){localStorage.setItem('tsuyu_api_key','$escaped');}}catch(e){}",
+                        "try{if(localStorage.getItem('tsuyu_api_key_v1')!=='$escaped'){localStorage.setItem('tsuyu_api_key_v1','$escaped');location.reload();}}catch(e){}",
                         null,
                     )
                 }

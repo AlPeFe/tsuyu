@@ -23,6 +23,8 @@ public sealed class RuntimeSettings
     public string GitHubToken { get; set; } = "";
     public string GitHubClientId { get; set; } = DefaultGitHubClientId;
     public string ApiKey { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ApiKeyLockedByEnv { get; set; }
 
     public static string ResolveDataDir(string? dataDirOverride = null)
     {
@@ -66,7 +68,11 @@ public sealed class RuntimeSettings
 
         if (!string.IsNullOrEmpty(envClientId)) s.GitHubClientId = envClientId;
         if (string.IsNullOrWhiteSpace(s.GitHubClientId)) s.GitHubClientId = DefaultGitHubClientId;
-        if (!string.IsNullOrEmpty(envApiKey)) s.ApiKey = envApiKey;
+        if (!string.IsNullOrEmpty(envApiKey))
+        {
+            s.ApiKey = envApiKey;
+            s.ApiKeyLockedByEnv = true;
+        }
         if (!string.IsNullOrEmpty(envBranch)) s.GitHubBranch = envBranch;
         if (!string.IsNullOrEmpty(envLocalPath)) s.LocalVaultPath = envLocalPath;
 
@@ -104,11 +110,23 @@ public sealed class RuntimeSettings
         var dir = Path.GetDirectoryName(path)!;
         Directory.CreateDirectory(dir);
         var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
-        var json = JsonSerializer.Serialize(this, JsonDefaults.Indented) + "\n";
-        File.WriteAllText(tmp, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        var jsonBytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
+            .GetBytes(JsonSerializer.Serialize(this, JsonDefaults.Indented) + "\n");
         if (!OperatingSystem.IsWindows())
         {
-            try { File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { }
+            var opts = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            };
+            using (var fs = new FileStream(tmp, opts))
+                fs.Write(jsonBytes, 0, jsonBytes.Length);
+        }
+        else
+        {
+            File.WriteAllBytes(tmp, jsonBytes);
         }
         File.Move(tmp, path, overwrite: true);
     }

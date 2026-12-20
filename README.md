@@ -144,9 +144,9 @@ docker compose --profile encoder up -d --build
 
 ## Clients: Firefox, Android &amp; PWA
 
-- **Firefox Extension (Manifest V3)** — [`firefox-extension/`](firefox-extension/) · [Download `.xpi`](https://tsuyuapp.alpefe.me/downloads/tsuyu-firefox-1.1.0.xpi)
+- **Firefox Extension (Manifest V3)** — [`firefox-extension/`](firefox-extension/) · [Download `.xpi`](https://tsuyuapp.alpefe.me/downloads/tsuyu-firefox-1.1.1.xpi)
   - Popup (`Alt+Shift+S`) with two modes (**Current Link** with viewport screenshot capture and **Quick Note** with `Ctrl+V` image pasting), context menus, and synced sidebar (`Alt+Shift+G`).
-- **Native Android App (Kotlin)** — [`android/`](android/README.md) · [Download APK](https://tsuyuapp.alpefe.me/downloads/tsuyu-android-1.0.0.apk)
+- **Native Android App (Kotlin)** — [`android/`](android/README.md) · [Download APK](https://tsuyuapp.alpefe.me/downloads/tsuyu-android-1.0.1.apk)
   - Registers directly in Android's native **Share** sheet (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) for links (TikTok, Instagram, YouTube, X, Reddit, browsers), single or multiple photos (auto-resized under 8 MB), PDFs, and plain text, plus an optional 1-tap instant-share mode and embedded WebView.
 - **Mobile PWA** — Installable directly from Chrome/Edge on Android via `manifest.webmanifest` (`share_target`).
 
