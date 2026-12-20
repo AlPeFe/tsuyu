@@ -4,24 +4,25 @@
 
 # tsuyu
 
-**Archivo personal self-hosted para enlaces, vídeos sociales, notas con imágenes y archivos.**  
-Sin base de datos externa · Disco local o GitHub privado · `.NET 10` sin dependencias NuGet + encoder opcional en Rust/ONNX.
+**Self-hosted personal archive for bookmarks, social videos, image notes, and files.**  
+No external database · Local disk or private GitHub repository · Zero-dependency `.NET 10` server + CPU-only Rust/ONNX classifier.
 
 <p>
-  <a href="https://tsuyuapp.alpefe.me"><img src="https://img.shields.io/badge/wiki-tsuyuapp.alpefe.me-2b7de9?style=flat-square" alt="Wiki y documentación" /></a>
-  <img src="https://img.shields.io/badge/.NET-10_%C2%B7_0_NuGets-2aa36b?style=flat-square" alt=".NET 10 sin NuGets" />
-  <img src="https://img.shields.io/badge/encoder-Rust_%2B_ONNX-d85c3f?style=flat-square" alt="Rust + ONNX" />
+  <a href="https://tsuyuapp.alpefe.me"><img src="https://img.shields.io/badge/wiki-tsuyuapp.alpefe.me-2b7de9?style=flat-square" alt="Wiki & Documentation" /></a>
+  <img src="https://img.shields.io/badge/.NET-10_%C2%B7_0_NuGets-2aa36b?style=flat-square" alt=".NET 10 Zero NuGets" />
+  <img src="https://img.shields.io/badge/classifier-Rust_%2B_ONNX_(CPU)-d85c3f?style=flat-square" alt="Rust + ONNX CPU" />
   <img src="https://img.shields.io/badge/docker-compose_ready-1c1e1a?style=flat-square" alt="Docker Compose" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6c7066?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p>
-  <a href="#inicio-rápido">Inicio rápido</a> ·
-  <a href="#capturas">Capturas</a> ·
-  <a href="#almacenamiento">Almacenamiento</a> ·
-  <a href="#clasificación-en-cpu">Encoder ONNX</a> ·
-  <a href="#arquitectura">Arquitectura</a> ·
-  <a href="#api-cli-y-mcp">API y MCP</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#storage-modes">Storage</a> ·
+  <a href="#cpu-classification">CPU Classifier</a> ·
+  <a href="#clients-firefox-android--pwa">Clients</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#api-cli--mcp">API &amp; MCP</a> ·
   <a href="https://tsuyuapp.alpefe.me">Wiki ↗</a>
 </p>
 
@@ -32,29 +33,29 @@ Sin base de datos externa · Disco local o GitHub privado · `.NET 10` sin depen
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="landing/shots/shot-moodboard.png" />
       <source media="(prefers-color-scheme: light)" srcset="landing/shots/shot-cards.png" />
-      <img src="landing/shots/shot-cards.png" alt="Interfaz de tsuyu" width="100%" />
+      <img src="landing/shots/shot-cards.png" alt="tsuyu interface" width="100%" />
     </picture>
   </a>
 </p>
 
 ---
 
-## Qué hace
+## What It Does
 
 | | |
 | :--- | :--- |
-| **Sin base de datos** | Toda tu bóveda vive como ficheros JSON, Markdown, miniaturas y adjuntos en `/data/vault` o sincronizada con un repositorio privado de GitHub. |
-| **Respuesta inmediata** | Guardar, mover o editar responde en milisegundos desde memoria; la descarga de metadatos, portadas, clasificación y commits corren en una cola FIFO en segundo plano con refresco por SSE. |
-| **Notas con imágenes pegadas** | Crea notas Markdown desde la barra superior y pega capturas (`Ctrl+V`), arrastra archivos o adjunta fotos (hasta 8 MB). La primera imagen se asigna automáticamente como portada. |
-| **Captura social y PWA móvil** | Extrae título, autor y portada de YouTube, X/Twitter, TikTok e Instagram. Instalable como PWA en Android/iOS para recibir enlaces desde el menú *Compartir*. |
-| **Clasificación en CPU sin LLM** | Sidecar opcional `tsuyu-encoder` (Rust + ONNX Runtime + GLiNER2) que propone colección en ~20–40 ms en CPU sin servidor Python ni APIs externas. |
-| **Extensión Firefox, app Android, CLI y MCP** | Extensión Firefox MV3 (`Alt+Shift+S`, menú contextual y notas con imágenes pegadas), app Android nativa con receptor *Compartir → tsuyu* (enlaces, fotos y archivos) + WebView, CLI y servidor MCP. |
+| **No external database** | Your entire vault lives as plain JSON, Markdown, thumbnails, and attachments in `/data/vault` on disk or synced with a private GitHub repository. |
+| **Instant responses** | Saving, editing, and moving items respond in milliseconds from RAM while metadata fetching, thumbnails, CPU classification, and persistence run in a background FIFO queue with live SSE updates. |
+| **Notes with pasted images** | Create standalone Markdown notes from the top bar and paste screenshots (`Ctrl+V`), drag-and-drop files, or attach photos (up to 8 MB). The first image automatically becomes the card cover. |
+| **Social capture &amp; mobile sharing** | Extracts title, author, and cover from YouTube, X/Twitter, TikTok, and Instagram. Share directly from Android via the native app (`ACTION_SEND`) or install as a PWA. |
+| **CPU-only classification** | Optional `tsuyu-encoder` sidecar (Rust + ONNX Runtime + GLiNER2) classifies items into your collections in ~20–40 ms on CPU — no GPU, no Python server, and no external LLM APIs. |
+| **Web UI, Firefox, Android, CLI &amp; MCP** | Four views (`cards`, `list`, `headlines`, `moodboard`), light/dark theme (`Putty Stone` / `Anodized Charcoal`), Firefox MV3 extension, native Android app, CLI, and stdio MCP server. |
 
 ---
 
-## Inicio rápido
+## Quick Start
 
-No necesitas configurar `.env` ni crear tokens antes de empezar.
+No `.env` file or tokens are required before starting.
 
 ```bash
 git clone https://github.com/AlPeFe/tsuyu.git
@@ -62,156 +63,166 @@ cd tsuyu
 docker compose up -d --build
 ```
 
-Abre **[http://localhost:8765](http://localhost:8765)** y elige cómo guardar tu archivo en el asistente inicial:
+Open **[http://localhost:8765](http://localhost:8765)** and pick your storage backend in the first-run wizard:
 
-1. **Guardar en local**: crea la bóveda en `./data/vault` dentro del volumen Docker y entra al instante.
-2. **Conectar con GitHub**: autentica con código de dispositivo (*Device Flow*, sin crear OAuth Apps propias) o con un PAT, selecciona o crea tu repositorio privado y sincroniza.
+1. **Local disk**: initializes `/data/vault` inside your Docker volume and opens immediately.
+2. **Private GitHub repository**: signs in with GitHub Device Flow (no custom OAuth App needed) or a personal access token, selects or creates a private repo, and syncs automatically.
 
-> **Exponer por internet / LAN**  
-> Si publicas el puerto `8765` tras Cloudflare Tunnel, Caddy o Nginx, añade `TSUYU_API_KEY` en tu entorno (o en `.env`) para exigir cabecera `Authorization: Bearer <clave>`.
+> **Exposing over LAN / Internet**  
+> If you publish port `8765` behind Cloudflare Tunnel, Caddy, or Nginx, set `TSUYU_API_KEY` (via environment or `.env`) to enforce `Authorization: Bearer <key>` on API and attachment requests.
 
 ---
 
-## Capturas
+## Screenshots
 
 <table>
   <tr>
     <td width="50%">
-      <img src="landing/shots/shot-cards.png" alt="Vista tarjetas en modo claro Putty Stone" />
-      <br /><sub><strong>Tarjetas (Putty Stone)</strong> · Colecciones, filtros por tipo y portadas automáticas</sub>
+      <img src="landing/shots/shot-cards.png" alt="Cards view in Putty Stone light theme" />
+      <br /><sub><strong>Cards (Putty Stone)</strong> · Collections, type filters, and automatic covers</sub>
     </td>
     <td width="50%">
-      <img src="landing/shots/shot-moodboard.png" alt="Vista moodboard en modo oscuro Anodized Charcoal" />
-      <br /><sub><strong>Moodboard (Anodized Charcoal)</strong> · Cuadrícula visual de alta densidad</sub>
+      <img src="landing/shots/shot-moodboard.png" alt="Moodboard view in Anodized Charcoal dark theme" />
+      <br /><sub><strong>Moodboard (Anodized Charcoal)</strong> · High-density visual grid</sub>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="landing/shots/shot-detail.png" alt="Inspector lateral de nota con imagen pegada" />
-      <br /><sub><strong>Inspector de nota</strong> · Markdown, imágenes pegadas y vista previa en vivo</sub>
+      <img src="landing/shots/shot-detail.png" alt="Note inspector with pasted image attachment" />
+      <br /><sub><strong>Note Inspector</strong> · Markdown notes, pasted images, and live previews</sub>
     </td>
     <td width="50%">
-      <img src="landing/shots/shot-wizard.png" alt="Asistente de primer arranque" />
-      <br /><sub><strong>Primer arranque</strong> · Elige disco local o GitHub privado en el navegador</sub>
+      <img src="landing/shots/shot-wizard.png" alt="First-run storage setup wizard" />
+      <br /><sub><strong>First-Run Wizard</strong> · Choose local disk or private GitHub in the browser</sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## Almacenamiento
+## Storage Modes
 
-Puedes alternar entre ambos modos o exportar tus datos en cualquier momento: no hay formato propietario.
+You can switch storage backends or export your archive (JSON, Netscape HTML, Markdown) at any time — no proprietary format.
 
-| Modo | Ubicación | Cuándo usarlo |
+| Mode | Location | Best For |
 | :--- | :--- | :--- |
-| **Disco local** | `./data/vault` (`/data/vault` en Docker) | Máxima velocidad, 100% offline, copias de seguridad con `rsync`, Borg o Restic. |
-| **GitHub privado** | `usuario/repo` vía GitHub Contents API | Historial Git completo por cada cambio y respaldo remoto automático sin volumen persistente. |
+| **Local disk** | `./data/vault` (`/data/vault` in Docker) | Maximum speed, 100% offline, easy backups with `rsync`, Borg, or Restic. |
+| **Private GitHub** | `owner/repo` via GitHub Contents API | Full Git commit history on every change and automatic off-site backup. |
 
-Estructura de la bóveda:
+Vault layout:
 
 ```text
 vault/
-├── .tsuyu/config.json              # Colecciones, reglas y configuración del agente
-├── attachments/<id>.<ext>          # Imágenes y archivos pegados o adjuntados en notas
+├── config/                         # Collections, smart filters, and vault config
+├── attachments/<id>.<ext>          # Images and files pasted or attached to notes
 ├── bookmarks/
-│   ├── index.json                  # Índice compacto cargado en RAM
-│   └── items/<id>.json             # Ficha completa de cada marcador o nota
-├── snapshots/<id>.md               # Texto capturado de artículos y páginas
-└── thumbnails/<id>.jpg             # Miniaturas cacheadas en local
+│   ├── index.json                  # Compact index cached in RAM
+│   └── items/<id>.json             # Full metadata for each bookmark or note
+├── snapshots/<id>.md               # Captured Markdown copy of web pages
+└── thumbnails/<id>.jpg             # Cached preview thumbnails
 ```
 
-> Las credenciales configuradas desde el asistente web se guardan en `/data/server-settings.json` con permisos `0600` (solo lectura/escritura para el usuario del proceso) y nunca se escriben en el repositorio de la bóveda.
+> Credentials saved from the web setup wizard are persisted in `/data/server-settings.json` (mode `0600`) and are never committed to the vault repository.
 
 ---
 
-## Clasificación en CPU
+## CPU Classification
 
-Por defecto Tsuyu funciona con un único contenedor ligero. Si quieres clasificación automática en tus colecciones sin depender de un LLM en la nube, activa el perfil `encoder`:
+Classification in Tsuyu runs **exclusively on CPU** — zero external LLM providers, zero token billing, and zero GPU requirements.
+
+By default, Tsuyu uses fast built-in heuristic rules. To enable semantic zero-shot classification into your own collections and structured fact extraction, start the optional `encoder` profile:
 
 ```bash
 TSUYU_ENCODER_URL=http://tsuyu-encoder:8081 \
 docker compose --profile encoder up -d --build
 ```
 
-- Implementado en Rust (`encoder/`) sobre ONNX Runtime (`gliner2-multi-v1`).
-- Sin runtime de Python ni CUDA: corre en CPU con ~20–40 ms por elemento.
-- Si prefieres un LLM local (`llama.cpp` / Ollama) o un endpoint OpenAI-compatible, consulta la sección [Clasificación en CPU](https://tsuyuapp.alpefe.me/#encoder) en la wiki o [`.env.example`](.env.example).
+- Native Rust service (`encoder/`) running ONNX Runtime (`gliner2-multi-v1`) on CPU (~20–40 ms/item).
+- Evaluates each collection independently using its name and optional description; leaves items in `All` when there is no confident match instead of forcing wrong categories.
 
 ---
 
-## Arquitectura
+## Clients: Firefox, Android &amp; PWA
+
+- **Firefox Extension (Manifest V3)** — [`firefox-extension/`](firefox-extension/) · [Download `.xpi`](https://tsuyuapp.alpefe.me/downloads/tsuyu-firefox-1.1.0.xpi)
+  - Popup (`Alt+Shift+S`) with two modes (**Current Link** with viewport screenshot capture and **Quick Note** with `Ctrl+V` image pasting), context menus, and synced sidebar (`Alt+Shift+G`).
+- **Native Android App (Kotlin)** — [`android/`](android/README.md) · [Download APK](https://tsuyuapp.alpefe.me/downloads/tsuyu-android-1.0.0.apk)
+  - Registers directly in Android's native **Share** sheet (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) for links (TikTok, Instagram, YouTube, X, Reddit, browsers), single or multiple photos (auto-resized under 8 MB), PDFs, and plain text, plus an optional 1-tap instant-share mode and embedded WebView.
+- **Mobile PWA** — Installable directly from Chrome/Edge on Android via `manifest.webmanifest` (`share_target`).
+
+---
+
+## Architecture
 
 ```text
 tsuyu/
-├── src/Tsuyu/            # Binario único .NET 10 (0 paquetes NuGet externos): web, REST, SSE, CLI y MCP
-├── web/                  # Interfaz web vanilla (HTML/CSS/JS sin bundlers) + PWA share_target
-├── encoder/              # Microservicio opcional en Rust + ONNX Runtime (gliner2-rs)
-├── landing/              # Wiki técnica y documentación desplegada en https://tsuyuapp.alpefe.me
-├── firefox-extension/    # Extensión Manifest V3: popup (Alt+Shift+S), notas con imágenes, menú contextual y sidebar
-├── android/              # App Android nativa (Kotlin): receptor Compartir → tsuyu (URLs, fotos, archivos) + WebView
-├── skill/tsuyu/          # Skill agéntico y referencia de comandos CLI/MCP
-├── core/schema.md        # Esquema de datos de la bóveda
-├── docs/                 # Guías operativas (captura móvil Android/iOS)
-└── tests/Tsuyu.Tests/    # Suite de 112 pruebas unitarias e integración
+├── src/Tsuyu/            # Single .NET 10 binary (0 external NuGet packages): web, REST, SSE, CLI & MCP
+├── web/                  # Vanilla HTML/CSS/JS frontend (zero bundlers) + PWA share_target
+├── encoder/              # Optional Rust + ONNX Runtime CPU contextual classifier (gliner2-rs)
+├── firefox-extension/    # Firefox Manifest V3 extension (popup, quick notes, context menu, sidebar)
+├── android/              # Native Kotlin Android app (Share Sheet receiver + WebView client)
+├── landing/              # Technical wiki & documentation deployed at https://tsuyuapp.alpefe.me
+├── skill/tsuyu/          # Agent skill and CLI/MCP reference
+├── core/schema.md        # Vault data schema
+├── docs/                 # Operational guides (mobile capture)
+└── tests/Tsuyu.Tests/    # Unit & integration test suite
 ```
 
 ---
 
-## API, CLI y MCP
+## API, CLI &amp; MCP
 
-El mismo ejecutable `tsuyu` cubre los tres modos de uso:
+The single `tsuyu` binary exposes all three modes:
 
 ```bash
-# Servidor web + API REST + SSE
+# Web server + REST API + SSE
 dotnet run --project src/Tsuyu -- serve --host 127.0.0.1 --port 8765
 
-# Servidor MCP sobre stdio (para conectar clientes agénticos)
+# Stdio MCP server for AI agents
 dotnet run --project src/Tsuyu -- mcp
 
-# Empaquetar extensión de Firefox (.xpi en dist/)
+# Package Firefox extension (.xpi in dist/)
 dotnet run --project src/Tsuyu -- pack-extension
 ```
 
-Endpoints principales:
+Core endpoints:
 
-| Método y ruta | Función |
+| Method &amp; Path | Purpose |
 | :--- | :--- |
-| `GET /api/health` | Estado del servicio, modo de almacenamiento y trabajos pendientes en cola |
-| `GET /api/bookmarks` / `POST /api/bookmarks` | Listado con búsqueda/filtros y alta inmediata (URL o nota) |
-| `GET /api/events` | Stream SSE con actualizaciones en tiempo real (`bookmark.updated`, `job.done`, …) |
-| `POST /api/attachments` | Subida de imágenes y archivos (hasta 8 MB) |
-| `POST /api/import` | Importación automática (Netscape HTML, Raindrop CSV, Pocket, JSON, Markdown) |
-| `GET /api/collections` / `DELETE /api/collections/{id}` | Gestión de colecciones |
+| `GET /api/health` | Service status, storage mode, encoder status, and pending background jobs |
+| `GET /api/state` | Full RAM-cached vault state (collections, filters, config, index) |
+| `POST /api/bookmarks` | Create/update link or note (`async: true` returns immediately) |
+| `GET /api/events` | Real-time SSE stream (`queue`, `state_updated`, `error`) |
+| `POST /api/attachments` | Upload pasted images or files (up to 8 MB) |
+| `POST /api/bookmarks/import` | Auto-detect importer (Netscape HTML, Raindrop CSV, IG/TikTok/X, JSON, Markdown) |
+| `POST / DELETE /api/collections` | Create or remove collections |
 
-Referencia completa de endpoints, variables de entorno y captura móvil en **[tsuyuapp.alpefe.me](https://tsuyuapp.alpefe.me)**.
+Full API and environment variable reference at **[tsuyuapp.alpefe.me](https://tsuyuapp.alpefe.me)**.
 
 ---
 
-## Desarrollo local y pruebas
+## Local Development &amp; Tests
 
-Requisitos: [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (y opcionalmente Rust 1.85+ si modificas `encoder/`).
+Requirements: [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (plus Rust 1.85+ if editing `encoder/`, and JDK 21 + Android SDK if building `android/`).
 
 ```bash
-# Compilar y ejecutar los 112 tests
-dotnet build Tsuyu.sln
+# Build and run all unit/integration tests
+dotnet build Tsuyu.sln -c Release
 dotnet test Tsuyu.sln
 
-# Instalar el binario tsuyu en ~/.local/bin y el skill en ~/.agents/skills/tsuyu
+# Install `tsuyu` binary to ~/.local/bin and skill to ~/.agents/skills/tsuyu
 bash scripts/install-skill.sh
 ```
 
-Si quieres colaborar o reportar un problema, revisa [`CONTRIBUTING.md`](CONTRIBUTING.md) y [`SECURITY.md`](SECURITY.md).
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md) before opening a pull request or reporting a vulnerability.
 
 ---
 
-## Documentación y licencia
+## Documentation &amp; License
 
-- **Wiki completa**: [tsuyuapp.alpefe.me](https://tsuyuapp.alpefe.me)
-- **App Android nativa**: [`android/README.md`](android/README.md) · [Descargar APK](https://tsuyuapp.alpefe.me/downloads/tsuyu-android-1.0.0.apk)
-- **Extensión Firefox (MV3)**: [`firefox-extension/`](firefox-extension/) · [Descargar `.xpi`](https://tsuyuapp.alpefe.me/downloads/tsuyu-firefox-1.1.0.xpi)
-- **Esquema de la bóveda**: [`core/schema.md`](core/schema.md)
-- **Captura móvil (PWA / iOS / Android)**: [`docs/mobile-capture.md`](docs/mobile-capture.md)
-- **Encoder Rust + ONNX**: [`encoder/README.md`](encoder/README.md)
-- **Identidad visual**: línea `ARC` (`Systems & Archives`) · [`AlPeFe/brand`](https://github.com/AlPeFe/brand)
-- **Licencia**: [MIT](LICENSE) © 2026 AlPeFe
+- **Full Wiki**: [tsuyuapp.alpefe.me](https://tsuyuapp.alpefe.me)
+- **Android App Guide**: [`android/README.md`](android/README.md)
+- **Vault Schema**: [`core/schema.md`](core/schema.md)
+- **CPU Encoder (Rust + ONNX)**: [`encoder/README.md`](encoder/README.md)
+- **Visual System**: `ARC` (`Systems & Archives`) · [`AlPeFe/brand`](https://github.com/AlPeFe/brand)
+- **License**: [MIT](LICENSE) © 2026 AlPeFe

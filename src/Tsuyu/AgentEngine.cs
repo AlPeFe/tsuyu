@@ -96,25 +96,6 @@ public static class AgentEngine
     private static readonly Regex ThinkBlockRegex = new(@"<think>.*?</think>", RegexOptions.Compiled | RegexOptions.Singleline | RegexOptions.IgnoreCase);
     private static readonly Regex CodeFenceRegex = new(@"^```(?:json)?\s*(.*?)\s*```$", RegexOptions.Compiled | RegexOptions.Singleline | RegexOptions.IgnoreCase);
 
-    public static bool IsLocalOrDockerHost(string baseUrl)
-    {
-        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri)) return false;
-        var host = uri.Host.ToLowerInvariant();
-        if (host is "localhost" or "127.0.0.1" or "::1" or "0.0.0.0" or "host.docker.internal" or "tsuyu-ai")
-            return true;
-        if (host.EndsWith(".local", StringComparison.Ordinal) || host.EndsWith(".internal", StringComparison.Ordinal))
-            return true;
-        if (!host.Contains('.'))
-            return true;
-        if (System.Net.IPAddress.TryParse(host, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
-        {
-            var b = ip.GetAddressBytes();
-            if (b[0] == 10 || (b[0] == 192 && b[1] == 168) || (b[0] == 172 && b[1] >= 16 && b[1] <= 31))
-                return true;
-        }
-        return false;
-    }
-
     public static JsonObject? ExtractJsonObject(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
@@ -338,63 +319,6 @@ public static class AgentEngine
             extracted);
     }
 
-    private static async Task<JsonObject?> CallLlmJsonAsync(string prompt, JsonObject? llmCfg, CancellationToken ct)
-    {
-        var envProvider = Environment.GetEnvironmentVariable("TSUYU_LLM_PROVIDER")?.Trim();
-        var envBaseUrl = Environment.GetEnvironmentVariable("TSUYU_LLM_BASE_URL")?.Trim();
-        var envModel = Environment.GetEnvironmentVariable("TSUYU_LLM_MODEL")?.Trim();
-        var envApiKey = Environment.GetEnvironmentVariable("TSUYU_LLM_API_KEY")?.Trim();
-
-        var provider = (!string.IsNullOrEmpty(envProvider)
-            ? envProvider
-            : llmCfg?["provider"]?.GetValue<string>() ?? "none").ToLowerInvariant();
-        if (provider == "none") return null;
-
-        var apiKey = !string.IsNullOrEmpty(envApiKey)
-            ? envApiKey
-            : llmCfg?["apiKey"]?.GetValue<string>()?.Trim() ?? "";
-        if (string.IsNullOrEmpty(apiKey) && llmCfg?["apiKeyEnv"]?.GetValue<string>() is string envName && !string.IsNullOrEmpty(envName))
-            apiKey = Environment.GetEnvironmentVariable(envName) ?? "";
-
-        if (provider is "openai_compatible" or "ollama")
-        {
-            var baseUrl = (!string.IsNullOrEmpty(envBaseUrl)
-                ? envBaseUrl
-                : llmCfg?["baseUrl"]?.GetValue<string>() ?? (provider == "ollama" ? "http://localhost:11434/v1" : "https://api.openai.com/v1")).TrimEnd('/');
-            var model = !string.IsNullOrEmpty(envModel)
-                ? envModel
-                : llmCfg?["model"]?.GetValue<string>() ?? (provider == "ollama" ? "llama3.2" : "gpt-4o-mini");
-
-            if (provider == "openai_compatible" && string.IsNullOrEmpty(apiKey) && !IsLocalOrDockerHost(baseUrl))
-                return null;
-
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
-            using var req = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/chat/completions");
-            if (!string.IsNullOrEmpty(apiKey)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-            req.Content = new StringContent(JsonSerializer.Serialize(new
-            {
-                model,
-                temperature = llmCfg?["temperature"]?.GetValue<double>() ?? 0.2,
-                response_format = new { type = "json_object" },
-                messages = new object[]
-                {
-                    new { role = "system", content = "You are tsuyu's bookmark organizer agent. Return strict JSON only." },
-                    new { role = "user", content = prompt },
-                },
-            }), Encoding.UTF8, "application/json");
-
-            try
-            {
-                using var resp = await http.SendAsync(req, ct);
-                if (!resp.IsSuccessStatusCode) return null;
-                var content = ExtractJsonObject(await resp.Content.ReadAsStringAsync(ct))?["choices"]?[0]?["message"]?["content"]?.GetValue<string>();
-                return ExtractJsonObject(content);
-            }
-            catch { return null; }
-        }
-        return null;
-    }
-
     public static string? ResolveEncoderUrl(JsonObject? config, string? envOverride = null)
     {
         var envUrl = (envOverride ?? Environment.GetEnvironmentVariable("TSUYU_ENCODER_URL"))?.Trim();
@@ -407,16 +331,6 @@ public static class AgentEngine
             if (encCfg["enabled"]?.GetValue<bool>() == false) return null;
             var url = encCfg["baseUrl"]?.GetValue<string>()?.Trim();
             if (!string.IsNullOrEmpty(url)) return url.TrimEnd('/');
-        }
-
-        var llmCfg = agentCfg?["llm"] as JsonObject;
-        var provider = (Environment.GetEnvironmentVariable("TSUYU_LLM_PROVIDER")?.Trim()
-            ?? llmCfg?["provider"]?.GetValue<string>() ?? "").ToLowerInvariant();
-        if (provider == "encoder")
-        {
-            var url = (Environment.GetEnvironmentVariable("TSUYU_LLM_BASE_URL")?.Trim()
-                ?? llmCfg?["baseUrl"]?.GetValue<string>()?.Trim());
-            return string.IsNullOrEmpty(url) ? "http://tsuyu-encoder:8081" : url.TrimEnd('/');
         }
         return null;
     }
@@ -520,7 +434,7 @@ public static class AgentEngine
         var mode = (config["agent"]?["mode"]?.GetValue<string>() ?? "hybrid").ToLowerInvariant();
         var maxTags = config["agent"]?["maxSuggestedTags"]?.GetValue<int>() ?? 5;
 
-        if (mode is "encoder" or "hybrid" or "llm")
+        if (mode is "encoder" or "hybrid")
         {
             var encoderUrl = ResolveEncoderUrl(config);
             if (!string.IsNullOrEmpty(encoderUrl))
@@ -528,66 +442,6 @@ public static class AgentEngine
                 var encOut = await CallEncoderAsync(encoderUrl, bm, suggestion, collections, existingTags, maxTags, ct);
                 if (encOut is not null)
                     return encOut;
-            }
-        }
-
-        if (mode is "llm" or "hybrid")
-        {
-            var prompt = JsonSerializer.Serialize(new
-            {
-                task = "Classify this bookmark or note into one of the available collections (or 'unsorted'), suggest up to 5 concise lowercase tags, pick type (link|article|image|video|document|audio|note|file), pick contentKind (tutorial|herramienta|receta|articulo|video|referencia|nota|lugar), write a 1-sentence factual summary in Spanish, and extract concise structured facts into extracted (e.g. author, entities, tools, price, location, date; omit empty fields).",
-                collections = collections.Select(c => new { c.Id, c.Title, c.Description }),
-                existingTags = existingTags.Take(60),
-                bookmark = new { bm.Url, bm.Source, bm.FileKind, bm.Title, bm.Excerpt, bm.Note },
-                outputSchema = new
-                {
-                    collectionId = "string",
-                    tags = new[] { "string" },
-                    type = "string",
-                    contentKind = "string",
-                    summary = "string",
-                    extracted = new { author = "string (optional)", entities = new[] { "string" }, tools = new[] { "string" }, price = "string (optional)", location = "string (optional)", date = "string (optional)" },
-                },
-            });
-            var llmOut = await CallLlmJsonAsync(prompt, config["agent"]?["llm"] as JsonObject, ct);
-            if (llmOut is not null)
-            {
-                var validCols = collections.Select(c => c.Id).Append("unsorted").ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var col = llmOut["collectionId"]?.GetValue<string>();
-                var tags = llmOut["tags"] is JsonArray ta
-                    ? Models.NormalizeTags(suggestion.Tags.Concat(ta.Select(x => x?.GetValue<string>() ?? ""))).Take(Math.Max(maxTags, bm.Tags.Count)).ToList()
-                    : suggestion.Tags;
-                var type = llmOut["type"]?.GetValue<string>();
-                var contentKind = llmOut["contentKind"]?.GetValue<string>()?.Trim().ToLowerInvariant();
-                if (contentKind?.Length > 40) contentKind = contentKind[..40];
-                var sum = llmOut["summary"]?.GetValue<string>();
-
-                JsonObject? mergedExtracted = suggestion.Extracted is not null
-                    ? suggestion.Extracted.DeepClone().AsObject()
-                    : null;
-                if (llmOut["extracted"] is JsonObject llmExtracted)
-                {
-                    mergedExtracted ??= new JsonObject();
-                    foreach (var kv in llmExtracted)
-                    {
-                        if (kv.Value is null) continue;
-                        if (kv.Value is JsonValue jv && jv.TryGetValue<string>(out var sv) && string.IsNullOrWhiteSpace(sv)) continue;
-                        if (kv.Value is JsonArray ja && ja.Count == 0) continue;
-                        mergedExtracted[kv.Key] = kv.Value.DeepClone();
-                    }
-                    if (mergedExtracted.Count == 0) mergedExtracted = null;
-                }
-
-                return suggestion with
-                {
-                    CollectionId = !string.IsNullOrEmpty(col) && validCols.Contains(col) ? col : suggestion.CollectionId,
-                    Tags = tags,
-                    Type = Models.IsValidType(type) ? type!.ToLowerInvariant() : suggestion.Type,
-                    Summary = !string.IsNullOrWhiteSpace(sum) ? (sum.Length > 240 ? sum[..240] : sum) : suggestion.Summary,
-                    Engine = "hybrid+llm",
-                    ContentKind = !string.IsNullOrWhiteSpace(contentKind) ? contentKind : suggestion.ContentKind,
-                    Extracted = mergedExtracted,
-                };
             }
         }
         return suggestion;

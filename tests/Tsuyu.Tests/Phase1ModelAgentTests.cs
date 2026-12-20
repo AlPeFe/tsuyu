@@ -170,17 +170,12 @@ public sealed class Phase1ModelAgentTests
         Assert.Null(AgentEngine.ExtractJsonObject(raw));
     }
 
-    [Theory]
-    [InlineData("http://tsuyu-ai:8080/v1", true)]
-    [InlineData("http://localhost:11434/v1", true)]
-    [InlineData("http://127.0.0.1:8080/v1", true)]
-    [InlineData("http://ollama:11434/v1", true)]
-    [InlineData("http://192.168.1.50:8080/v1", true)]
-    [InlineData("https://api.openai.com/v1", false)]
-    [InlineData("https://openrouter.ai/api/v1", false)]
-    public void IsLocalOrDockerHost_DetectsLocalEndpoints(string baseUrl, bool expected)
+    [Fact]
+    public void DefaultConfig_UsesCpuEncoderModeWithoutLlmBlock()
     {
-        Assert.Equal(expected, AgentEngine.IsLocalOrDockerHost(baseUrl));
+        var cfg = Models.DefaultConfig();
+        Assert.Equal("encoder", cfg["agent"]?["mode"]?.GetValue<string>());
+        Assert.Null(cfg["agent"]?["llm"]);
     }
 
     [Fact]
