@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>tsuyu — archivo self-hosted de marcadores y notas</title>
+  <meta name="description" content="Archivo personal de marcadores, notas con imágenes y archivos. Self-hosted en Docker, con almacenamiento local o repositorio privado en GitHub y clasificación contextual en CPU." />
+  <link rel="icon" type="image/svg+xml" href="./icons/matrix-3x3.svg" />
+  <link rel="stylesheet" href="./tokens.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top">
+        <img src="./icons/matrix-3x3.svg" alt="tsuyu" />
+        <span class="brand-name">tsuyu</span>
+        <span class="pill pill-coral">ARC</span>
+      </a>
+      <nav class="topbar-nav" aria-label="Navegación principal">
+        <a href="#capacidades">capacidades</a>
+        <a href="#arquitectura">arquitectura</a>
+        <a href="#despliegue">despliegue</a>
+        <a href="https://github.com/AlPeFe/tsuyu" target="_blank" rel="noopener">github ↗</a>
+        <span class="led-chip"><span class="led" aria-hidden="true"></span>42.8°N</span>
+        <button id="btnTheme" class="key key-sm" type="button" aria-label="Cambiar tema claro u oscuro">putty</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="page">
+    <section class="hero">
+      <div>
+        <div class="hero-kicker">
+          <span class="pill pill-teal">.NET 10</span>
+          <span class="pill pill-coral">RUST + ONNX</span>
+          <span class="pill pill-sky">SELF-HOSTED</span>
+          <span>alpefe / polaper</span>
+        </div>
+        <h1>tsuyu</h1>
+        <p class="hero-lead">
+          Archivo personal de marcadores, notas con imágenes y archivos. Corre en Docker con almacenamiento local o repositorio privado en GitHub y clasificación contextual en CPU.
+        </p>
+        <div class="hero-actions">
+          <a class="key key-primary" href="#despliegue">desplegar con docker</a>
+          <a class="key" href="https://github.com/AlPeFe/tsuyu" target="_blank" rel="noopener">repositorio en github ↗</a>
+        </div>
+        <div class="hero-facts">
+          <span><span class="led" aria-hidden="true"></span>sin .env obligatorio</span>
+          <span>0 dependencias NuGet</span>
+          <span>local o GitHub privado</span>
+        </div>
+      </div>
+
+      <div class="well-frame" aria-label="Vista interactiva de los cuatro modos de Tsuyu">
+        <div class="preview-bar">
+          <div class="preview-bar-left">
+            <span class="led" aria-hidden="true"></span>
+            <span>vista de archivo</span>
+          </div>
+          <div class="preview-tabs" role="tablist" aria-label="Modos de vista">
+            <button type="button" class="preview-tab active" data-mode="list" role="tab" aria-selected="true">lista</button>
+            <button type="button" class="preview-tab" data-mode="cards" role="tab" aria-selected="false">tarjetas</button>
+            <button type="button" class="preview-tab" data-mode="headlines" role="tab" aria-selected="false">titulares</button>
+            <button type="button" class="preview-tab" data-mode="moodboard" role="tab" aria-selected="false">moodboard</button>
+          </div>
+        </div>
+
+        <div id="previewStage" class="preview-stage mode-list">
+          <article class="mock-card">
+            <div class="mock-cover">YT</div>
+            <div class="mock-body">
+              <div class="mock-title">Ramen casero en 20 minutos con caldo dashi</div>
+              <div class="mock-excerpt">Receta rápida con fideos frescos, kombu y huevo marinado.</div>
+              <div class="mock-meta">
+                <span class="pill pill-amber">REC</span>
+                <span>youtube.com</span>
+              </div>
+            </div>
+          </article>
+          <article class="mock-card">
+            <div class="mock-cover">GH</div>
+            <div class="mock-body">
+              <div class="mock-title">gliner2-rs — inferencia ONNX en Rust sobre CPU</div>
+              <div class="mock-excerpt">Motor ligero de extracción y clasificación sin servidor Python.</div>
+              <div class="mock-meta">
+                <span class="pill pill-coral">DEV</span>
+                <span>github.com</span>
+              </div>
+            </div>
+          </article>
+          <article class="mock-card">
+            <div class="mock-cover">NOTA</div>
+            <div class="mock-body">
+              <div class="mock-title">Ajustes de película X100VI para días nublados</div>
+              <div class="mock-excerpt">Classic Chrome, balance WB +2R -3B y captura adjunta en PNG.</div>
+              <div class="mock-meta">
+                <span class="pill pill-amber">OPT</span>
+                <span>nota</span>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <div class="hinge" aria-hidden="true">L · ARC / SYSTEMS &amp; ARCHIVES · R</div>
+
+    <section id="capacidades">
+      <div class="sec-head">
+        <h2 class="sec-title"><span class="slot-num">01</span> Capacidades</h2>
+        <p class="sec-sub">Sin base de datos externa ni servicios en la nube de terceros.</p>
+      </div>
+      <div class="cards-grid">
+        <article class="cartridge">
+          <div class="cartridge-top">
+            <span class="slot-num">01</span>
+            <span class="pill pill-sky">BÓVEDA</span>
+          </div>
+          <h3>Local o GitHub privado</h3>
+          <p>Guarda todo en el disco del servidor sin cuenta externa o sincroniza contra un repositorio privado de GitHub con historial completo.</p>
+        </article>
+
+        <article class="cartridge">
+          <div class="cartridge-top">
+            <span class="slot-num">02</span>
+            <span class="pill pill-teal">SETUP</span>
+          </div>
+          <h3>Asistente en el primer arranque</h3>
+          <p>Levanta el contenedor sin configurar <code>.env</code>. El asistente web conecta GitHub mediante Device Flow o activa modo local en un paso.</p>
+        </article>
+
+        <article class="cartridge">
+          <div class="cartridge-top">
+            <span class="slot-num">03</span>
+            <span class="pill pill-violet">ENCODER</span>
+          </div>
+          <h3>Clasificación contextual en CPU</h3>
+          <p>Sidecar opcional en Rust con <code>gliner2-rs</code> (ONNX) que organiza enlaces y notas en tus colecciones sin GPU ni APIs de pago.</p>
+        </article>
+
+        <article class="cartridge">
+          <div class="cartridge-top">
+            <span class="slot-num">04</span>
+            <span class="pill pill-amber">NOTAS</span>
+          </div>
+          <h3>Notas con imágenes y archivos</h3>
+          <p>Crea notas manuales, pega capturas con <code>Ctrl+V</code> o arrastra archivos. Se previsualizan al instante y se archivan junto a tus datos.</p>
+        </article>
+
+        <article class="cartridge">
+          <div class="cartridge-top">
+            <span class="slot-num">05</span>
+            <span class="pill pill-coral">CAPTURA</span>
+          </div>
+          <h3>Redes sociales y PWA móvil</h3>
+          <p>Extrae metadatos y portadas de YouTube, X, TikTok, Instagram y web general. Instalable en Android como destino del menú Compartir.</p>
+        </article>
+
+        <article class="cartridge">
+          <div class="cartridge-top">
+            <span class="slot-num">06</span>
+            <span class="pill pill-lime">SYNC</span>
+          </div>
+          <h3>Respuesta inmediata en segundo plano</h3>
+          <p>Caché en RAM y cola FIFO con actualizaciones por SSE: guardar, mover entre colecciones o borrar responde al instante sin bloquear la interfaz.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="arquitectura">
+      <div class="sec-head">
+        <h2 class="sec-title"><span class="slot-num">02</span> Arquitectura y stack</h2>
+        <p class="sec-sub">Binario ligero, interfaz estática y cero frameworks pesados.</p>
+      </div>
+      <div class="spec-table-wrap">
+        <table class="spec-table">
+          <thead>
+            <tr>
+              <th>Capa</th>
+              <th>Tecnología</th>
+              <th>Detalle técnico</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="pill pill-teal">CORE</span></td>
+              <td>.NET 10 (ASP.NET Core + CLI)</td>
+              <td>0 paquetes NuGet externos. API REST, SSE en tiempo real, importadores universales y servidor MCP sobre stdio.</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-sky">DATOS</span></td>
+              <td>Disco local o GitHub Data API</td>
+              <td>JSON legible + copias Markdown + miniaturas + adjuntos en <code>/data/vault</code> o en tu repositorio privado.</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-coral">IA OPCIONAL</span></td>
+              <td>Rust + ONNX Runtime (<code>gliner2-rs</code>)</td>
+              <td>Contenedor sidecar opcional (<code>--profile encoder</code>) en CPU para clasificar colecciones y extraer datos clave.</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-amber">WEB + PWA</span></td>
+              <td>HTML / CSS / JS plano</td>
+              <td>Cuatro vistas (lista, tarjetas, titulares, moodboard), arrastre a colecciones, búsqueda instantánea y <code>share_target</code> móvil.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="despliegue">
+      <div class="sec-head">
+        <h2 class="sec-title"><span class="slot-num">03</span> Despliegue en Docker</h2>
+        <p class="sec-sub">Listo en dos comandos; configuración guiada en <code>http://localhost:8765</code>.</p>
+      </div>
+      <div class="deploy-grid">
+        <div class="code-panel">
+          <div class="code-panel-hdr">
+            <span><strong>Arranque rápido</strong> · sin .env obligatorio</span>
+            <button id="btnCopyCmd" type="button" class="key key-sm">copiar</button>
+          </div>
+          <pre><code id="deployCmd">git clone https://github.com/AlPeFe/tsuyu.git
+cd tsuyu
+docker compose up -d
+
+# Opcional: añadir clasificación contextual ONNX en CPU
+docker compose --profile encoder up -d</code></pre>
+        </div>
+
+        <div class="code-panel">
+          <div class="code-panel-hdr">
+            <span><strong>Primer acceso</strong> · asistente web</span>
+            <span class="pill pill-teal">:8765</span>
+          </div>
+          <ol class="steps-list">
+            <li>Abre <strong>http://localhost:8765</strong> (o la IP de tu servidor).</li>
+            <li>Elige <strong>Guardar en local</strong> o pulsa <strong>Conectar con GitHub</strong> (Device Flow con código de un solo uso).</li>
+            <li>Confirma la creación o selección de tu repositorio <strong>privado</strong> y define una clave opcional si lo expones a internet.</li>
+            <li>Importa favoritos de navegador, Instagram, TikTok, X o Raindrop desde <strong>Configuración</strong>.</li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <div>alpefe / polaper · 42.8°N · ARC · tsuyu</div>
+      <div class="footer-links">
+        <a href="https://github.com/AlPeFe/tsuyu" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://alpefe.me" target="_blank" rel="noopener">alpefe.me</a>
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const btnTheme = document.getElementById("btnTheme");
+      const saved = localStorage.getItem("tsuyu_landing_theme");
+      const initial = saved || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+
+      function applyTheme(t) {
+        root.dataset.theme = t;
+        btnTheme.textContent = t === "dark" ? "dark" : "putty";
+      }
+
+      applyTheme(initial);
+      btnTheme.addEventListener("click", () => {
+        const next = root.dataset.theme === "dark" ? "light" : "dark";
+        localStorage.setItem("tsuyu_landing_theme", next);
+        applyTheme(next);
+      });
+
+      const stage = document.getElementById("previewStage");
+      const tabs = Array.from(document.querySelectorAll(".preview-tab"));
+      for (const tab of tabs) {
+        tab.addEventListener("click", () => {
+          for (const t of tabs) {
+            const active = t === tab;
+            t.classList.toggle("active", active);
+            t.setAttribute("aria-selected", active ? "true" : "false");
+          }
+          stage.className = `preview-stage mode-${tab.dataset.mode}`;
+        });
+      }
+
+      const btnCopy = document.getElementById("btnCopyCmd");
+      const deployCmd = document.getElementById("deployCmd");
+      btnCopy.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(deployCmd.textContent.trim());
+          btnCopy.textContent = "copiado";
+          setTimeout(() => { btnCopy.textContent = "copiar"; }, 1800);
+        } catch {}
+      });
+    })();
+  </script>
+</body>
+</html>
