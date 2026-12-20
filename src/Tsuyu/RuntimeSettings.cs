@@ -10,12 +10,18 @@ namespace Tsuyu;
 /// </summary>
 public sealed class RuntimeSettings
 {
+    /// <summary>
+    /// Official public GitHub OAuth App Client ID for Tsuyu (Device Flow enabled, no client secret).
+    /// Can be overridden via TSUYU_GITHUB_CLIENT_ID if self-hosting a custom OAuth App.
+    /// </summary>
+    public const string DefaultGitHubClientId = "Ov23liRGrG1Ov8Qcx8FJ";
+
     public string StorageMode { get; set; } = ""; // "" (unconfigured) | "local" | "github"
     public string LocalVaultPath { get; set; } = "";
     public string GitHubRepo { get; set; } = "";
     public string GitHubBranch { get; set; } = "main";
     public string GitHubToken { get; set; } = "";
-    public string GitHubClientId { get; set; } = "";
+    public string GitHubClientId { get; set; } = DefaultGitHubClientId;
     public string ApiKey { get; set; } = "";
 
     public static string ResolveDataDir(string? dataDirOverride = null)
@@ -59,6 +65,7 @@ public sealed class RuntimeSettings
         var envLocalPath = Environment.GetEnvironmentVariable("TSUYU_LOCAL_VAULT_DIR")?.Trim();
 
         if (!string.IsNullOrEmpty(envClientId)) s.GitHubClientId = envClientId;
+        if (string.IsNullOrWhiteSpace(s.GitHubClientId)) s.GitHubClientId = DefaultGitHubClientId;
         if (!string.IsNullOrEmpty(envApiKey)) s.ApiKey = envApiKey;
         if (!string.IsNullOrEmpty(envBranch)) s.GitHubBranch = envBranch;
         if (!string.IsNullOrEmpty(envLocalPath)) s.LocalVaultPath = envLocalPath;
