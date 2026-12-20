@@ -103,7 +103,7 @@ const state = {
   storageMode: "",
   githubDeviceFlowConfigured: false,
   headSha: "",
-  config: { ui: { theme: "light", viewMode: "list", sortBy: "created_desc" }, agent: { mode: "hybrid", llm: {} }, extension: {} },
+  config: { ui: { theme: "light", viewMode: "list", sortBy: "created_desc" }, agent: { mode: "encoder" }, extension: {} },
   collections: [],
   filters: [],
   items: [],

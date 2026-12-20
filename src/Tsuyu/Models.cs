@@ -177,13 +177,8 @@ public static class Models
             : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(url)))[..16];
 
     /// <summary>
-    /// Configuración por defecto de la bóveda. Los campos de <c>agent.llm</c> son:
-    /// <c>provider</c> (<c>openai_compatible</c>, <c>ollama</c> o <c>none</c>),
-    /// <c>baseUrl</c> (endpoint OpenAI-compatible terminado en <c>/v1</c>),
-    /// <c>model</c>, <c>apiKeyEnv</c> (nombre de variable de entorno para la clave),
-    /// <c>apiKey</c> (opcional) y <c>temperature</c>.
-    /// Pueden sobrescribirse en runtime mediante <c>TSUYU_LLM_PROVIDER</c>,
-    /// <c>TSUYU_LLM_BASE_URL</c>, <c>TSUYU_LLM_MODEL</c> y <c>TSUYU_LLM_API_KEY</c>.
+    /// Default vault configuration. Classification always runs on CPU via the local Rust/ONNX
+    /// contextual encoder (<c>TSUYU_ENCODER_URL</c>) with local heuristic rules as fallback.
     /// </summary>
     public static JsonObject DefaultConfig() => JsonNode.Parse("""
         {
@@ -214,15 +209,7 @@ public static class Models
           },
           "agent": {
             "enabled": true,
-            "mode": "hybrid",
-            "llm": {
-              "provider": "openai_compatible",
-              "baseUrl": "https://api.openai.com/v1",
-              "model": "gpt-4o-mini",
-              "apiKeyEnv": "OPENAI_API_KEY",
-              "apiKey": "",
-              "temperature": 0.2
-            },
+            "mode": "encoder",
             "autoTag": true,
             "autoClassify": true,
             "autoSummarize": true,
