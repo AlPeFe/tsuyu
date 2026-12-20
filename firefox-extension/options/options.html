@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="color-scheme" content="light dark" />
-  <title>tsuyu — opciones de conexión DNS</title>
+  <title>tsuyu — opciones de conexión</title>
   <link rel="stylesheet" href="../lib/brand.css" />
   <link rel="stylesheet" href="./options.css" />
 </head>
@@ -13,46 +13,38 @@
       <img src="../icons/matrix-3x3.svg" width="30" height="30" alt="" />
       <div>
         <h1>tsuyu — extensión firefox</h1>
-        <p>Conecta la extensión por DNS a tu servidor Docker tsuyu (.NET 10) respaldado en GitHub privado.</p>
+        <p>Conecta Firefox directamente con tu servidor tsuyu (LAN o HTTPS).</p>
       </div>
     </div>
 
     <section class="card">
-      <h2>servidor tsuyu (dns)</h2>
+      <h2>servidor tsuyu</h2>
       <div class="field">
-        <label>url del servidor (dns / https)</label>
-        <input id="oUrl" class="input" placeholder="https://tsuyu.alpefe.me" />
+        <label>url del servidor</label>
+        <input id="oUrl" class="input" placeholder="https://tsuyu.alpefe.me o http://192.168.1.223:8765" />
       </div>
       <div class="field">
-        <label>clave api del servidor (TSUYU_API_KEY, opcional si está abierta en LAN)</label>
-        <input id="oKey" class="input" type="password" placeholder="Bearer token configurado en Docker" />
+        <label>clave api (TSUYU_API_KEY, opcional si tu instancia no requiere clave)</label>
+        <input id="oKey" class="input" type="password" placeholder="Bearer token configurado en el servidor" />
       </div>
       <div class="row">
-        <button id="btnTest" class="key key-accent">guardar, probar dns y sincronizar</button>
+        <button id="btnTest" class="key key-accent" type="button">guardar, probar y sincronizar</button>
       </div>
       <div id="connStatus" class="status"></div>
     </section>
 
     <section class="card">
-      <h2>configuración remota (.tsuyu/config.json en github)</h2>
+      <h2>captura rápida</h2>
       <div class="row">
         <div class="field">
-          <label>modo agente</label>
-          <select id="oMode" class="select">
-            <option value="hybrid">hybrid</option>
-            <option value="heuristic">heuristic</option>
-            <option value="llm">llm</option>
-          </select>
-        </div>
-        <div class="field">
-          <label>auto-organizar al capturar</label>
+          <label>auto-clasificar al guardar desde menú contextual</label>
           <select id="oAuto" class="select">
             <option value="true">activado</option>
             <option value="false">desactivado</option>
           </select>
         </div>
       </div>
-      <button id="btnSaveCfg" class="key" style="align-self:flex-start">guardar en github</button>
+      <button id="btnSaveCfg" class="key" type="button" style="align-self:flex-start">guardar preferencia</button>
       <div id="cfgStatus" class="status"></div>
     </section>
   </div>

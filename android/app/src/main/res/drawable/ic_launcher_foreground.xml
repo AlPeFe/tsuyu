@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- AlPeFe Matrix 3x3 mark centered inside adaptive safe zone -->
+    <path android:fillColor="#F4F5F0" android:pathData="M31,31 h12 v12 h-12 z" />
+    <path android:fillColor="#F4F5F0" android:pathData="M48,31 h12 v12 h-12 z" />
+    <path android:fillColor="#F4F5F0" android:pathData="M65,31 h12 v12 h-12 z" />
+    <path android:fillColor="#F4F5F0" android:pathData="M31,48 h12 v12 h-12 z" />
+    <path android:fillColor="#5AA2FF" android:pathData="M48,48 h12 v12 h-12 z" />
+    <path android:fillColor="#F4F5F0" android:pathData="M65,48 h12 v12 h-12 z" />
+    <path android:fillColor="#F4F5F0" android:pathData="M31,65 h12 v12 h-12 z" />
+    <path android:fillColor="#F4F5F0" android:pathData="M48,65 h12 v12 h-12 z" />
+    <path android:fillColor="#49D18E" android:pathData="M65,65 h12 v12 h-12 z" />
+</vector>

@@ -267,18 +267,32 @@ docker compose up -d</code></pre>
 
       <!-- 05 -->
       <section id="captura-movil" class="wiki-sec">
-        <h2><span class="slot-num">05</span> Captura móvil (PWA) y redes</h2>
-        <p>Tsuyu incluye extractores nativos sin dependencias para leer título, portada y descripción de redes sociales, además de manifest PWA para compartir enlaces desde el móvil.</p>
+        <h2><span class="slot-num">05</span> Extensión Firefox, app Android y redes</h2>
+        <p>Además de la interfaz web y PWA, Tsuyu incluye una <strong>extensión de Firefox (Manifest V3)</strong> y una <strong>app nativa de Android</strong> registrada en el menú <em>Compartir</em> del sistema para enviar enlaces, vídeos, fotos y archivos directo a tu servidor.</p>
+        <div class="hero-actions" style="margin-bottom:14px">
+          <a class="key key-accent" href="/downloads/tsuyu-android-1.0.0.apk" download>descargar apk android (1.0.0)</a>
+          <a class="key" href="/downloads/tsuyu-firefox-1.1.0.xpi" download>descargar extensión firefox (.xpi)</a>
+        </div>
         <div class="table-wrap">
           <table class="wiki-table">
             <thead>
               <tr>
                 <th>Plataforma / Origen</th>
                 <th>Mecanismo</th>
-                <th>Qué extrae</th>
+                <th>Qué extrae / cómo funciona</th>
               </tr>
             </thead>
             <tbody>
+              <tr>
+                <td><span class="pill pill-lime">APP ANDROID</span></td>
+                <td><code>ACTION_SEND</code> + WebView</td>
+                <td>Comparte enlaces (TikTok, IG, YT, X), fotos (una o varias, con compresión automática) o PDFs desde cualquier app directo a tu backend. Incluye modo guardado instantáneo.</td>
+              </tr>
+              <tr>
+                <td><span class="pill pill-amber">FIREFOX MV3</span></td>
+                <td>Popup (<code>Alt+Shift+S</code>) + Panel</td>
+                <td>Guarda pestañas con captura de pantalla, notas rápidas con <code>Ctrl+V</code> de imágenes, menú contextual y panel lateral sincronizado (<code>Alt+Shift+G</code>).</td>
+              </tr>
               <tr>
                 <td><span class="pill pill-coral">YOUTUBE</span></td>
                 <td>oEmbed + <code>yt-dlp</code> opcional</td>
@@ -297,7 +311,7 @@ docker compose up -d</code></pre>
               <tr>
                 <td><span class="pill pill-teal">PWA MÓVIL</span></td>
                 <td><code>manifest.webmanifest</code> + <code>share_target</code></td>
-                <td>Instala desde Chrome/Edge en Android y comparte cualquier enlace directo a Tsuyu.</td>
+                <td>Alternativa ligera sin instalar APK desde Chrome/Edge en Android.</td>
               </tr>
               <tr>
                 <td><span class="pill pill-sky">IMPORTADORES</span></td>
