@@ -1,4 +1,4 @@
-const CACHE_NAME = "tsuyu-shell-v13";
+const CACHE_NAME = "tsuyu-shell-v14";
 const SHELL_ASSETS = [
   "/",
   "/manifest.webmanifest",

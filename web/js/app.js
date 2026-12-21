@@ -5,6 +5,7 @@
 
 const API_KEY_STORAGE = "tsuyu_api_key_v1";
 const STATE_CACHE_KEY = "tsuyu_state_cache_v1";
+const UI_PREFS_STORAGE = "tsuyu_ui_prefs_v1";
 let isQuickSaving = false;
 let busyCount = 0;
 let bgPending = 0;
@@ -217,14 +218,28 @@ function applyThemeAndUi() {
   $("bmGrid").className = `bm-grid mode-${ui.viewMode || "list"}`;
 }
 
-async function saveUiPref(patch) {
-  state.config.ui = { ...(state.config.ui || {}), ...patch };
-  applyThemeAndUi();
+function loadLocalUiPrefs() {
   try {
-    await api("/api/config?async=true", { method: "PUT", body: state.config, silent: true });
-  } catch (err) {
-    toast(`error: ${err.message}`);
+    const raw = localStorage.getItem(UI_PREFS_STORAGE);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const out = {};
+    if (parsed.theme === "light" || parsed.theme === "dark") out.theme = parsed.theme;
+    if (["list", "cards", "headlines", "moodboard"].includes(parsed.viewMode)) out.viewMode = parsed.viewMode;
+    if (["created_desc", "created_asc", "title_asc", "title_desc", "domain_asc"].includes(parsed.sortBy)) out.sortBy = parsed.sortBy;
+    return out;
+  } catch {
+    return {};
   }
+}
+
+function saveUiPref(patch) {
+  const mergedLocal = { ...loadLocalUiPrefs(), ...patch };
+  try { localStorage.setItem(UI_PREFS_STORAGE, JSON.stringify(mergedLocal)); } catch {}
+  state.config.ui = { ...(state.config.ui || {}), ...mergedLocal };
+  applyThemeAndUi();
+  if ("sortBy" in patch) renderGrid();
 }
 
 function applyStateData(data) {
@@ -232,7 +247,11 @@ function applyStateData(data) {
   state.branch = data.branch || "main";
   state.storageMode = data.storageMode || state.storageMode || "github";
   state.headSha = data.headSha || "";
-  state.config = data.config || state.config;
+  const incomingCfg = data.config || state.config;
+  state.config = {
+    ...incomingCfg,
+    ui: { ...(incomingCfg.ui || {}), ...loadLocalUiPrefs() },
+  };
   state.collections = data.collections || [];
   state.filters = data.filters || [];
   state.items = data.items || [];
@@ -1580,16 +1599,24 @@ function openConfigModal() {
   }
   $("cfgSave").onclick = () => withButtonBusy($("cfgSave"), "guardando…", async () => {
     const wasEnabled = isSemanticEnabled();
-    state.config.ui = { ...(state.config.ui || {}), theme: $("cfgTheme").value };
+    const prevMode = String(state.config?.agent?.mode || "encoder").toLowerCase();
+    saveUiPref({ theme: $("cfgTheme").value });
+    let serverChanged = false;
     if ($("cfgEncoderToggle")) {
       const wantEnc = $("cfgEncoderToggle").checked;
-      state.config.agent = { ...(state.config.agent || {}), enabled: true, mode: wantEnc ? "encoder" : "heuristic" };
+      const nextMode = wantEnc ? "encoder" : "heuristic";
+      if (nextMode !== prevMode || state.config?.agent?.enabled === false) {
+        serverChanged = true;
+      }
+      state.config.agent = { ...(state.config.agent || {}), enabled: true, mode: nextMode };
       if (!wantEnc) {
         state.semanticQuery = "";
         state.semanticRanks = new Map();
       }
     }
-    await api("/api/config?async=true", { method: "PUT", body: state.config, label: "guardando…" });
+    if (serverChanged) {
+      await api("/api/config?async=true", { method: "PUT", body: state.config, label: "guardando…" });
+    }
     applyThemeAndUi();
     renderGrid();
     const nowEnabled = isSemanticEnabled();

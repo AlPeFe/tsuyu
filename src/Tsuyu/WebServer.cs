@@ -1724,6 +1724,7 @@ public static class WebServer
         }));
 
         // ---- Config & Collections stored in private GitHub repo ----
+        long configSaveSeq = 0;
         app.MapPut("/api/config", async (HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
         {
             var cfg = (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject()
@@ -1737,6 +1738,17 @@ public static class WebServer
                 var wasEncoderEnabled = prevCfg is not null && AgentEngine.IsEncoderEnabled(prevCfg);
                 var merged = Models.DeepMerge(Models.DefaultConfig(), cfg);
                 var nowEncoderEnabled = AgentEngine.IsEncoderEnabled(merged);
+
+                // Avoid redundant GitHub commits when the normalized config did not actually change
+                if (prevCfg is not null &&
+                    string.Equals(
+                        Models.DeepMerge(Models.DefaultConfig(), prevCfg).ToJsonString(JsonDefaults.Compact),
+                        merged.ToJsonString(JsonDefaults.Compact),
+                        StringComparison.Ordinal))
+                {
+                    return Results.Ok(new { ok = true, unchanged = true });
+                }
+
                 if (cachedState is not null)
                 {
                     cachedState["config"] = merged.DeepClone();
@@ -1760,10 +1772,14 @@ public static class WebServer
                 }
                 if (runAsync)
                 {
+                    var mySeq = Interlocked.Increment(ref configSaveSeq);
+                    var snapshotCfg = merged.DeepClone().AsObject();
                     EnqueueBackground("guardando…", async () =>
                     {
+                        // Coalesce burst updates: skip stale config writes if a newer one is already queued
+                        if (Volatile.Read(ref configSaveSeq) != mySeq) return;
                         using var bgStore = OpenStore();
-                        var bgCommit = await bgStore.SaveConfigAsync(merged, "chore(config): update via tsuyu API", CancellationToken.None);
+                        var bgCommit = await bgStore.SaveConfigAsync(snapshotCfg, "chore(config): update via tsuyu API", CancellationToken.None);
                         await vaultLock.WaitAsync(CancellationToken.None);
                         try
                         {
@@ -1775,6 +1791,7 @@ public static class WebServer
                     return Results.Ok(new { queued = true });
                 }
 
+                Interlocked.Increment(ref configSaveSeq);
                 using var store = OpenStore();
                 var commit = await store.SaveConfigAsync(merged, "chore(config): update via tsuyu API", ct);
                 if (cachedState is not null) cachedState["headSha"] = commit.CommitSha;
