@@ -12,6 +12,8 @@ models/
 
 # Packaged artifacts & local secrets
 dist/
+__pycache__/
+*.pyc
 .env
 .env.local
 
