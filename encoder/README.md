@@ -1,6 +1,21 @@
-# tsuyu-encoder (Rust + GLiNER2 ONNX)
+# tsuyu-encoder (Rust + ONNX Bi-Encoder)
 
-Microservicio nativo en **Rust** (`gliner2-rs` + ONNX Runtime) para clasificar marcadores/notas en las colecciones de **tsuyu**, sugerir etiquetas multi-etiqueta y extraer entidades estructuradas (`agent.extracted`) en una sola pasada en CPU sin Python ni LLMs.
+Microservicio nativo en **Rust** (`ort` + `tokenizers`) sin Python, sin GPU y sin Ollama para:
+- **Clasificación zero-shot en colecciones** (`POST /analyze`) en ~20–50 ms en CPU.
+- **Búsqueda semántica híbrida** (`POST /embed`) en español, inglés, chino y japonés.
+
+## Modelo por defecto (`multilingual-e5-small` ES+EN+ZH+JA · ~43 MB INT8)
+
+Genera el modelo compacto localmente (~15 s en CPU) con vocabulario podado (`250k → 52,6k`: top 32k EN+ES por frecuencia real + 100% chino CJK + 100% japonés Hiragana/Katakana) y cuantización INT8:
+
+```bash
+uv run --python 3.12 --extra-index-url https://download.pytorch.org/whl/cpu \
+  --with torch --with transformers --with sentencepiece --with wordfreq \
+  --with onnx --with onnxruntime --with numpy \
+  scripts/optimize-e5-small-4lang.py --out ./models/e5-small
+```
+
+También puedes apuntar `TSUYU_ENCODER_HUB_REPO` a un repositorio Hugging Face que publique `model.onnx` + `tokenizer.json` + `config.json`.
 
 ## Activación con Docker Compose
 
@@ -13,19 +28,8 @@ Microservicio nativo en **Rust** (`gliner2-rs` + ONNX Runtime) para clasificar m
    docker compose --profile encoder up -d --build
    ```
 
-En el primer arranque, si `./models/gliner2-multi-v1` está vacío, descarga automáticamente el export ONNX multilingüe (`jugaadsrl/gliner2-multi-v1-onnx`) y lo mantiene en caché local.
-
-## Optimización EN+ES (~230 MB) e idle auto-unload
-
-- **Auto-unload en reposo**: `TSUYU_ENCODER_IDLE_SECS` (por defecto `300`, 5 min) descarga las sesiones ONNX tras inactividad y libera memoria al sistema (`malloc_trim`), recargando bajo demanda en ~0,3 s. Pon `0` para mantener el modelo siempre residente.
-- **Modelo compacto EN+ES (`~230 MB` en disco, `~370–500 MiB` RAM activa)**: puedes generar localmente un derivado ligero (poda de vocabulario `250k → 48k` EN+ES + embeddings `INT8` + pesos `MatMulNBits` de 8 bits con `cosine > 0.9998` respecto a FP32) con:
-  ```bash
-  uv run --python 3.12 --with huggingface_hub --with onnx --with onnxruntime --with onnx_ir --with numpy \
-    scripts/optimize-gliner2-enes.py --out ./models/gliner2-multi-v1
-  ```
-  También puedes apuntar `TSUYU_ENCODER_HUB_REPO` a un repositorio Hugging Face propio que publique esa carpeta (formato `Layout::Flat`, compatible directo con `gliner2-rs`).
-
 ## Endpoints
 
-- `GET /health` → estado del motor, modo de ejecución ONNX, `modelLoaded` e `idleUnloadSecs`.
-- `POST /analyze` → recibe `{ text, collections, existingTags, maxTags }` y devuelve `{ collectionId, collectionScore, contentKind, tags, extracted, entities, latencyMs, engine }`.
+- `GET /health` → estado del motor (`e5-bi-encoder`), `embeddingDim`, `modelLoaded` e `idleUnloadSecs`.
+- `POST /analyze` → recibe `{ text, collections, existingTags?, maxTags?, includeEmbedding? }` y devuelve `{ collectionId, collectionScore, contentKind, tags, embedding, latencyMs, engine }`.
+- `POST /embed` → recibe `{ texts, mode?: "query" | "passage" }` y devuelve `{ embeddings, dim, latencyMs, engine }`.

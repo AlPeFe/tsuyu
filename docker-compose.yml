@@ -25,15 +25,14 @@ services:
     container_name: tsuyu-encoder
     restart: unless-stopped
     volumes:
-      - "${TSUYU_ENCODER_MODELS_DIR:-./models/gliner2-multi-v1}:/models/gliner2-multi-v1"
+      - "${TSUYU_ENCODER_MODELS_DIR:-./models/e5-small}:/models/e5-small"
       - "${TSUYU_HF_CACHE_DIR:-./models/hf-cache}:/home/tsuyu/.cache/huggingface"
     environment:
-      GLINER2_DEVICE: "cpu"
       TSUYU_ENCODER_HOST: "0.0.0.0"
       TSUYU_ENCODER_PORT: "8081"
-      TSUYU_ENCODER_MODEL_DIR: "/models/gliner2-multi-v1"
+      TSUYU_ENCODER_MODEL_DIR: "/models/e5-small"
       TSUYU_ENCODER_HUB_REPO: "${TSUYU_ENCODER_HUB_REPO:-}"
       TSUYU_ENCODER_THREADS: "${TSUYU_ENCODER_THREADS:-4}"
-      TSUYU_ENCODER_IDLE_SECS: "${TSUYU_ENCODER_IDLE_SECS:-300}"
+      TSUYU_ENCODER_IDLE_SECS: "${TSUYU_ENCODER_IDLE_SECS:-0}"
     expose:
       - "8081"

@@ -234,6 +234,7 @@ public static class WebServer
         var snapshotCache = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
         var thumbnailCache = new ConcurrentDictionary<string, (byte[] Bytes, string Mime)>(StringComparer.Ordinal);
         var attachmentCache = new ConcurrentDictionary<string, (byte[] Bytes, string Mime)>(StringComparer.Ordinal);
+        var semanticIndex = new SemanticIndex(Path.Combine(RuntimeSettings.ResolveDataDir(dataDirOverride), "semantic-index.json"));
         var cacheTtl = TimeSpan.FromMinutes(5);
 
         static string? ExtractFirstNoteImageUrl(string? note)
@@ -371,6 +372,8 @@ public static class WebServer
                 authRequired,
                 githubDeviceFlowConfigured = !string.IsNullOrWhiteSpace(clientId),
                 encoderConfigured = !string.IsNullOrEmpty(AgentEngine.ResolveEncoderUrl(null)),
+                semanticSearchEnabled = !string.IsNullOrEmpty(AgentEngine.ResolveEncoderUrl(null)),
+                semanticIndexedCount = semanticIndex.Count,
                 pendingJobs = Volatile.Read(ref pendingJobs),
             });
         });
@@ -979,6 +982,8 @@ public static class WebServer
                                     !prevCol.Equals("unsorted", StringComparison.OrdinalIgnoreCase);
                                 AgentEngine.ApplyOrganize(latestBm, bgSugg);
                                 if (hadExplicitCol || userAlreadyMoved) latestBm.CollectionId = prevCol;
+                                if (bgSugg.Embedding is { Length: > 0 })
+                                    semanticIndex.Upsert(latestBm.Id, SemanticIndex.HashText(SemanticIndex.BuildEmbeddingText(latestBm)), bgSugg.Embedding);
                             }
 
                             var bgSnapMd = explicitSnapMd ?? bgMeta?.SnapshotMarkdown;
@@ -1160,7 +1165,11 @@ public static class WebServer
             await Task.WhenAll(orgTask, thumbTask);
 
             if (orgTask.Result is { } sugg)
+            {
                 AgentEngine.ApplyOrganize(bm, sugg);
+                if (sugg.Embedding is { Length: > 0 })
+                    semanticIndex.Upsert(bm.Id, SemanticIndex.HashText(SemanticIndex.BuildEmbeddingText(bm)), sugg.Embedding);
+            }
 
             Dictionary<string, string>? snapshots = null;
             var snapMd = body["snapshotMarkdown"]?.GetValue<string>() ?? meta?.SnapshotMarkdown;
@@ -1508,7 +1517,11 @@ public static class WebServer
                         attachmentCache.TryRemove(att, out _);
                 }
                 var commit = await store.DeleteBookmarkAsync(id, permanent == true, ct);
-                if (permanent == true) UpdateCachedItems([], commit.CommitSha, removePermanentId: id);
+                if (permanent == true)
+                {
+                    semanticIndex.Remove(id);
+                    UpdateCachedItems([], commit.CommitSha, removePermanentId: id);
+                }
                 else InvalidateCache();
                 return Results.Ok(new { id, permanent = permanent == true, commit });
             }
@@ -1590,6 +1603,8 @@ public static class WebServer
                 {
                     var sugg = await AgentEngine.OrganizeBookmarkAsync(bm, cols, allTags, cfg, ct);
                     AgentEngine.ApplyOrganize(bm, sugg);
+                    if (sugg.Embedding is { Length: > 0 })
+                        semanticIndex.Upsert(bm.Id, SemanticIndex.HashText(SemanticIndex.BuildEmbeddingText(bm)), sugg.Embedding);
                 }
             }
 
@@ -1989,11 +2004,67 @@ public static class WebServer
             return Results.Content(res.ToJsonString(JsonDefaults.Compact), "application/json");
         }));
 
+        app.MapGet("/api/search", async (string? q, int? limit, CancellationToken ct) => await HandleApiAsync(async () =>
+        {
+            var query = (q ?? "").Trim();
+            var maxHits = Math.Clamp(limit ?? 40, 1, 100);
+            if (string.IsNullOrEmpty(query))
+                return Results.Ok(new { query = "", semantic = false, matches = Array.Empty<object>() });
+
+            using var store = OpenStore();
+            var stateObj = cachedState ?? await store.PullStateAsync(ct);
+            var cfg = stateObj["config"] as JsonObject ?? await store.GetConfigAsync(ct);
+            var index = stateObj["items"] is JsonArray idxArr
+                ? JsonSerializer.Deserialize<List<BookmarkIndexEntry>>(idxArr.ToJsonString(), JsonDefaults.Indented) ?? []
+                : await store.GetIndexAsync(ct);
+            var active = index.Where(i => !i.Trashed).ToList();
+
+            IReadOnlyDictionary<string, float>? semScores = null;
+            var encoderUrl = AgentEngine.ResolveEncoderUrl(cfg);
+            if (!string.IsNullOrEmpty(encoderUrl))
+            {
+                await semanticIndex.IndexMissingAsync(encoderUrl, active, maxToEmbed: 32, ct);
+                var qVecs = await AgentEngine.EmbedTextsAsync(encoderUrl, [query], mode: "query", ct);
+                if (qVecs is { Count: 1 })
+                    semScores = semanticIndex.ScoreCandidates(qVecs[0], active.Select(a => a.Id));
+            }
+
+            var matches = SemanticIndex.HybridRank(query, active, semScores, limit: maxHits);
+            return Results.Ok(new
+            {
+                query,
+                semantic = semScores is not null,
+                indexedCount = semanticIndex.Count,
+                matches,
+            });
+        }));
+
+        app.MapPost("/api/search/reindex", async (CancellationToken ct) => await HandleApiAsync(async () =>
+        {
+            using var store = OpenStore();
+            var cfg = await store.GetConfigAsync(ct);
+            var encoderUrl = AgentEngine.ResolveEncoderUrl(cfg);
+            if (string.IsNullOrEmpty(encoderUrl))
+                throw new TsuyuException("El encoder semántico no está configurado (TSUYU_ENCODER_URL).");
+
+            var active = (await store.GetIndexAsync(ct)).Where(i => !i.Trashed).ToList();
+            semanticIndex.PruneDeleted(active.Select(a => a.Id).ToHashSet(StringComparer.Ordinal));
+            var newlyIndexed = await semanticIndex.IndexMissingAsync(encoderUrl, active, maxToEmbed: active.Count, ct);
+            return Results.Ok(new { ok = true, newlyIndexed, totalIndexed = semanticIndex.Count, totalActive = active.Count });
+        }));
+
         app.MapPost("/api/agent/ask", async (HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
         {
             var body = (await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ct))?.AsObject() ?? new JsonObject();
             using var store = OpenStore();
-            var res = await AgentEngine.AskVaultAsync(store, body["question"]?.GetValue<string>() ?? "", body["limit"]?.GetValue<int>() ?? 8, ct);
+            var cfg = await store.GetConfigAsync(ct);
+            var res = await AgentEngine.AskVaultAsync(
+                store,
+                body["question"]?.GetValue<string>() ?? "",
+                body["limit"]?.GetValue<int>() ?? 8,
+                semanticIndex,
+                cfg,
+                ct);
             return Results.Content(res.ToJsonString(JsonDefaults.Compact), "application/json");
         }));
 

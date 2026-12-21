@@ -1,40 +1,21 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashSet;
 
-use gliner2_rs::{SchemaTask, SpanOutput};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-pub const DEFAULT_CONTENT_KINDS: &[&str] = &[
-    "receta",
-    "tutorial",
-    "herramienta",
-    "lugar",
-    "articulo",
-    "video",
-    "referencia",
-    "nota",
-    "compra",
-];
+pub const DEFAULT_EMBEDDING_DIM: usize = 384;
 
-pub const DEFAULT_ENTITY_LABELS: &[&str] = &[
-    "plato",
-    "ingrediente",
-    "tiempo",
-    "lugar",
-    "ciudad",
-    "precio",
-    "herramienta",
-    "tecnologia",
-    "marca",
-    "autor",
-    "persona",
-    "libro",
-    "fecha",
+pub const CONTENT_KIND_PROTOTYPES: &[(&str, &str)] = &[
+    ("receta", "Receta de cocina, ingredientes, platos, comida casera, cocinar, recipe, cooking, ingredients, 料理, レシピ, 食谱"),
+    ("tutorial", "Tutorial paso a paso, guía práctica, curso, cómo hacer, how-to guide, step-by-step documentation, チュートリアル, 教程"),
+    ("herramienta", "Herramienta de software, app, librería, CLI, repositorio GitHub, framework, SDK, developer tool, ツール, 工具"),
+    ("lugar", "Lugar para visitar, restaurante, cafetería, hotel, ciudad, mapa, viaje, turismo, restaurant, travel destination, 旅行, 観光, 地点"),
+    ("articulo", "Artículo largo, ensayo, blog, newsletter, historia, ciencia, opinión, research essay, article, 記事, 文章"),
+    ("video", "Vídeo, canal de YouTube, TikTok, reel, charla, conferencia, clip, video watch, 動画, 视频"),
+    ("compra", "Producto para comprar, oferta, precio, tienda online, gadget, review de compra, shopping deal, product price, 買い物, 购物"),
+    ("nota", "Nota personal rápida, recordatorio, lista de tareas, apunte suelto, personal reminder, quick note, メモ, 笔记"),
+    ("referencia", "Documentación técnica, manual de referencia, especificación, cheatsheet, wiki, technical reference, ドキュメント, 参考文档"),
 ];
-
-pub const TASK_COLLECTION: &str = "collection";
-pub const TASK_CONTENT_KIND: &str = "content_kind";
-pub const TASK_TAGS: &str = "tags";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,28 +35,14 @@ pub struct AnalyzeRequest {
     #[serde(default)]
     pub existing_tags: Vec<String>,
     #[serde(default)]
-    pub entity_labels: Option<Vec<String>>,
-    #[serde(default)]
-    pub content_kinds: Option<Vec<String>>,
-    #[serde(default)]
     pub max_tags: Option<usize>,
     #[serde(default)]
     pub collection_threshold: Option<f32>,
     #[serde(default)]
-    pub tag_threshold: Option<f32>,
-    #[serde(default)]
-    pub entity_threshold: Option<f32>,
+    pub include_embedding: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExtractedEntityDto {
-    pub text: String,
-    pub label: String,
-    pub score: f32,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalyzeResponse {
     pub collection_id: String,
@@ -83,433 +50,207 @@ pub struct AnalyzeResponse {
     pub content_kind: Option<String>,
     pub tags: Vec<String>,
     pub extracted: Map<String, Value>,
-    pub entities: Vec<ExtractedEntityDto>,
+    pub entities: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<Vec<f32>>,
     pub latency_ms: u128,
     pub engine: String,
 }
 
-/// Maps human-readable collection prompt labels back to Tsuyu collection IDs.
-pub struct BuiltSchema {
-    pub tasks: Vec<SchemaTask>,
-    pub collection_label_to_id: HashMap<String, String>,
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbedRequest {
+    pub texts: Vec<String>,
+    /// "query" (default for search queries) or "passage" (for stored documents/collections)
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
-pub fn build_collection_label(col: &CollectionSpec) -> String {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbedResponse {
+    pub embeddings: Vec<Vec<f32>>,
+    pub dim: usize,
+    pub latency_ms: u128,
+    pub engine: String,
+}
+
+pub fn dot_product(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+}
+
+pub fn format_collection_passage(col: &CollectionSpec) -> String {
     let title = col.title.trim();
     let desc = col.description.trim();
-    if title.is_empty() {
-        return col.id.trim().to_string();
-    }
     if desc.is_empty() {
-        return title.to_string();
-    }
-    let short_desc: String = desc.chars().take(72).collect();
-    format!("{title}: {short_desc}")
-}
-
-pub fn normalize_tag(raw: &str) -> String {
-    let trimmed = raw.trim().trim_start_matches('#').to_lowercase();
-    let mut out = String::with_capacity(trimmed.len());
-    let mut prev_dash = false;
-    for ch in trimmed.chars() {
-        if ch.is_alphanumeric() {
-            out.push(ch);
-            prev_dash = false;
-        } else if (ch.is_whitespace() || ch == '-' || ch == '_' || ch == '/') && !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    while out.ends_with('-') {
-        out.pop();
-    }
-    out
-}
-
-pub fn build_schema_tasks(req: &AnalyzeRequest) -> BuiltSchema {
-    let mut tasks = Vec::new();
-    let mut collection_label_to_id = HashMap::new();
-
-    if !req.collections.is_empty() {
-        let mut labels = Vec::with_capacity(req.collections.len());
-        for col in &req.collections {
-            if col.id.eq_ignore_ascii_case("unsorted") {
-                continue;
-            }
-            let label = build_collection_label(col);
-            if !label.is_empty() && !collection_label_to_id.contains_key(&label) {
-                collection_label_to_id.insert(label.clone(), col.id.clone());
-                labels.push(label);
-            }
-        }
-        if !labels.is_empty() {
-            // Independent sigmoids per collection so unrelated content stays in `unsorted`
-            // instead of softmax forcing a false winner among existing collections.
-            tasks.push(SchemaTask::multi_label_classification(TASK_COLLECTION, labels));
-        }
-    }
-
-    let content_kinds: Vec<String> = req
-        .content_kinds
-        .as_ref()
-        .filter(|v| !v.is_empty())
-        .cloned()
-        .unwrap_or_else(|| DEFAULT_CONTENT_KINDS.iter().map(|s| (*s).to_string()).collect());
-    if !content_kinds.is_empty() {
-        tasks.push(SchemaTask::classification(TASK_CONTENT_KIND, content_kinds));
-    }
-
-    let candidate_tags: Vec<String> = req
-        .existing_tags
-        .iter()
-        .map(|t| normalize_tag(t))
-        .filter(|t| t.len() >= 2)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .take(40)
-        .collect();
-    if !candidate_tags.is_empty() {
-        tasks.push(SchemaTask::multi_label_classification(TASK_TAGS, candidate_tags));
-    }
-
-    let entity_labels: Vec<String> = req
-        .entity_labels
-        .as_ref()
-        .filter(|v| !v.is_empty())
-        .cloned()
-        .unwrap_or_else(|| DEFAULT_ENTITY_LABELS.iter().map(|s| (*s).to_string()).collect());
-    if !entity_labels.is_empty() {
-        // Split entity families into two groups so unrelated labels don't compete for spans.
-        if entity_labels.len() > 8 {
-            let mid = entity_labels.len() / 2;
-            tasks.push(SchemaTask::Entities(entity_labels[..mid].to_vec()));
-            tasks.push(SchemaTask::Entities(entity_labels[mid..].to_vec()));
-        } else {
-            tasks.push(SchemaTask::Entities(entity_labels));
-        }
-    }
-
-    BuiltSchema {
-        tasks,
-        collection_label_to_id,
+        title.to_string()
+    } else {
+        format!("{title}: {desc}")
     }
 }
 
-pub fn map_span_output(
-    out: &SpanOutput,
-    built: &BuiltSchema,
-    req: &AnalyzeRequest,
-    latency_ms: u128,
-) -> AnalyzeResponse {
-    let col_threshold = req.collection_threshold.unwrap_or(0.50);
-    let tag_threshold = req.tag_threshold.unwrap_or(0.35);
-    let entity_threshold = req.entity_threshold.unwrap_or(0.45);
-    let max_tags = req.max_tags.unwrap_or(5).clamp(1, 20);
+/// Selects the best collection using calibrated cosine similarity + relative separation
+/// against the rest of the collections so random/unrelated notes stay in `"unsorted"`.
+pub fn pick_collection(
+    scored: &[(String, f32)],
+    min_sim_override: Option<f32>,
+) -> (String, f32) {
+    if scored.is_empty() {
+        return ("unsorted".to_string(), 0.0);
+    }
 
-    // 1. Best collection above threshold (else "unsorted")
-    let best_col = out
-        .classifications
-        .iter()
-        .filter(|c| c.task == TASK_COLLECTION)
-        .max_by(|a, b| a.score.total_cmp(&b.score));
+    let mut sorted: Vec<(&str, f32)> = scored.iter().map(|(id, s)| (id.as_str(), *s)).collect();
+    sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-    let (collection_id, collection_score) = match best_col {
-        Some(c) if c.score >= col_threshold => {
-            let mapped = built
-                .collection_label_to_id
-                .get(&c.label)
-                .cloned()
-                .unwrap_or_else(|| "unsorted".to_string());
-            (mapped, c.score)
-        }
-        Some(c) => ("unsorted".to_string(), c.score),
-        None => ("unsorted".to_string(), 0.0),
+    let (top_id, top_sim) = sorted[0];
+    let second_sim = sorted.get(1).map(|x| x.1).unwrap_or(0.0);
+    let margin = top_sim - second_sim;
+
+    // Median score across all candidate collections measures background similarity floor
+    let median_sim = if sorted.len() >= 3 {
+        sorted[sorted.len() / 2].1
+    } else {
+        second_sim
+    };
+    let lift_over_median = top_sim - median_sim;
+
+    // multilingual-e5-small cosine sims sit in ~0.72..0.90:
+    // - Strong top-1 match: sim >= 0.785 AND either clear margin (>= 0.018) OR clear lift over median (>= 0.025)
+    // - Single collection case: sim >= 0.81
+    let min_sim = min_sim_override.unwrap_or(0.785);
+    let confident = if sorted.len() == 1 {
+        top_sim >= min_sim.max(0.81)
+    } else {
+        top_sim >= min_sim && (margin >= 0.018 || (lift_over_median >= 0.025 && top_sim >= 0.79))
     };
 
-    // 2. Best content_kind
-    let content_kind = out
-        .classifications
-        .iter()
-        .filter(|c| c.task == TASK_CONTENT_KIND && c.score >= 0.30)
-        .max_by(|a, b| a.score.total_cmp(&b.score))
-        .map(|c| c.label.to_lowercase());
+    if confident {
+        (top_id.to_string(), top_sim)
+    } else {
+        ("unsorted".to_string(), top_sim)
+    }
+}
 
-    // 3. Multi-label tags sorted by confidence
-    let mut ranked_tags: Vec<(String, f32)> = out
-        .classifications
-        .iter()
-        .filter(|c| c.task == TASK_TAGS && c.score >= tag_threshold)
-        .map(|c| (normalize_tag(&c.label), c.score))
-        .filter(|(t, _)| !t.is_empty())
-        .collect();
-    ranked_tags.sort_by(|a, b| b.1.total_cmp(&a.1));
-
-    // 4. Extracted entities grouped cleanly into structured JSON
-    let mut entity_dtos = Vec::new();
-    let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut sorted_entities = out.entities.clone();
-    sorted_entities.sort_by(|a, b| b.score.total_cmp(&a.score));
-
-    for ent in sorted_entities {
-        if ent.score < entity_threshold {
-            continue;
-        }
-        let clean_text = ent.text.trim();
-        let clean_label = ent.label.trim().to_lowercase();
-        if clean_text.is_empty() || clean_label.is_empty() {
-            continue;
-        }
-        entity_dtos.push(ExtractedEntityDto {
-            text: clean_text.to_string(),
-            label: clean_label.clone(),
-            score: ent.score,
-        });
-
-        let bucket = grouped.entry(clean_label.clone()).or_default();
-        if !bucket.iter().any(|v| v.eq_ignore_ascii_case(clean_text)) {
-            bucket.push(clean_text.to_string());
-        }
-
-        // Promote concise, high-confidence entity values into candidate tags for searchability
-        if ent.score >= 0.55 && clean_text.len() <= 24 && !matches!(clean_label.as_str(), "precio" | "fecha" | "tiempo") {
-            let slug = normalize_tag(clean_text);
-            if slug.len() >= 2 && slug.len() <= 24 {
-                ranked_tags.push((slug, ent.score * 0.9));
-            }
+pub fn pick_content_kind(scored: &[(&str, f32)]) -> Option<String> {
+    let mut best: Option<(&str, f32)> = None;
+    for &(kind, sim) in scored {
+        if best.is_none_or(|(_, b)| sim > b) {
+            best = Some((kind, sim));
         }
     }
+    best.and_then(|(k, s)| if s >= 0.77 { Some(k.to_string()) } else { None })
+}
 
-    if let Some(ref ck) = content_kind {
-        let slug = normalize_tag(ck);
-        if !slug.is_empty() {
-            ranked_tags.push((slug, 0.50));
-        }
+pub fn pick_existing_tags(
+    scored: &[(String, f32)],
+    max_tags: usize,
+) -> Vec<String> {
+    if scored.is_empty() || max_tags == 0 {
+        return Vec::new();
     }
+    let mut sorted: Vec<(&str, f32)> = scored.iter().map(|(t, s)| (t.as_str(), *s)).collect();
+    sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-    ranked_tags.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let mut tags = Vec::new();
-    let mut seen_tags = HashSet::new();
-    for (tag, _) in ranked_tags {
-        if seen_tags.insert(tag.clone()) {
-            tags.push(tag);
-            if tags.len() >= max_tags {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (tag, sim) in sorted {
+        if sim < 0.825 {
+            break;
+        }
+        if let Some(norm) = normalize_tag(tag)
+            && seen.insert(norm.clone())
+        {
+            out.push(norm);
+            if out.len() >= max_tags {
                 break;
             }
         }
     }
+    out
+}
 
-    let mut extracted = Map::new();
-    for (k, vals) in grouped {
-        if vals.len() == 1 {
-            extracted.insert(k, Value::String(vals.into_iter().next().unwrap()));
-        } else if vals.len() > 1 {
-            extracted.insert(k, Value::Array(vals.into_iter().map(Value::String).collect()));
+pub fn normalize_tag(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('#').trim();
+    if trimmed.len() < 2 {
+        return None;
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    let mut prev_dash = false;
+    for ch in trimmed.chars() {
+        for lc in ch.to_lowercase() {
+            if lc.is_alphanumeric() {
+                out.push(lc);
+                prev_dash = false;
+            } else if (lc == ' ' || lc == '-' || lc == '_' || lc == '/') && !prev_dash && !out.is_empty() {
+                out.push('-');
+                prev_dash = true;
+            }
         }
     }
-
-    AnalyzeResponse {
-        collection_id,
-        collection_score,
-        content_kind,
-        tags,
-        extracted,
-        entities: entity_dtos,
-        latency_ms,
-        engine: "gliner2-rs".to_string(),
+    let out = out.trim_matches('-').to_string();
+    if out.len() < 2 || out.len() > 32 || out.chars().all(|c| c.is_ascii_digit()) {
+        None
+    } else {
+        Some(out)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gliner2_rs::{Classification, Entity};
 
-    fn sample_collections() -> Vec<CollectionSpec> {
-        vec![
-            CollectionSpec {
-                id: "recetas".into(),
-                title: "Recetas".into(),
-                description: "Cocina, platos, ingredientes y cenas".into(),
-            },
-            CollectionSpec {
-                id: "dev".into(),
-                title: "Desarrollo".into(),
-                description: "Código, Rust, .NET, Docker".into(),
-            },
-            CollectionSpec {
-                id: "unsorted".into(),
-                title: "Sin ordenar".into(),
-                description: "".into(),
-            },
-        ]
+    #[test]
+    fn pick_collection_routes_clear_winner_and_rejects_flat_noise() {
+        // Real e5-small similarities for "ES Receta pasta"
+        let recipe = vec![
+            ("recetas".to_string(), 0.823),
+            ("viajes".to_string(), 0.798),
+            ("compras".to_string(), 0.780),
+            ("diseno".to_string(), 0.765),
+            ("lectura".to_string(), 0.760),
+            ("desarrollo".to_string(), 0.745),
+        ];
+        let (col, sc) = pick_collection(&recipe, None);
+        assert_eq!(col, "recetas");
+        assert!((sc - 0.823).abs() < 1e-5);
+
+        // Random note with tight flat scores across unrelated folders -> unsorted
+        let noise = vec![
+            ("compras".to_string(), 0.800),
+            ("viajes".to_string(), 0.792),
+            ("recetas".to_string(), 0.788),
+            ("lectura".to_string(), 0.785),
+            ("diseno".to_string(), 0.782),
+        ];
+        let (col2, _) = pick_collection(&noise, None);
+        assert_eq!(col2, "unsorted");
     }
 
     #[test]
-    fn build_schema_skips_unsorted_and_builds_tasks() {
-        let req = AnalyzeRequest {
-            text: "Pasta cremosa de champiñones en 15 minutos".into(),
-            collections: sample_collections(),
-            existing_tags: vec!["#Cocina".into(), "rust".into(), "pasta".into()],
-            entity_labels: None,
-            content_kinds: None,
-            max_tags: Some(5),
-            collection_threshold: None,
-            tag_threshold: None,
-            entity_threshold: None,
-        };
-        let built = build_schema_tasks(&req);
-        assert_eq!(built.collection_label_to_id.len(), 2);
-        assert!(built.collection_label_to_id.values().any(|v| v == "recetas"));
-        assert!(built.collection_label_to_id.values().any(|v| v == "dev"));
-        // collection + content_kind + tags + 2 split entity groups = 5 tasks
-        assert_eq!(built.tasks.len(), 5);
+    fn pick_collection_handles_tied_relevant_folders_via_median_lift() {
+        // "Restaurante El Celler de Can Roca en Girona para viaje de fin de semana":
+        // recetas & viajes both way above the median (0.750)
+        let tied = vec![
+            ("recetas".to_string(), 0.802),
+            ("viajes".to_string(), 0.801),
+            ("lectura".to_string(), 0.755),
+            ("compras".to_string(), 0.750),
+            ("diseno".to_string(), 0.742),
+            ("desarrollo".to_string(), 0.730),
+        ];
+        let (col, _) = pick_collection(&tied, None);
+        assert_eq!(col, "recetas");
     }
 
     #[test]
-    fn map_span_output_classifies_recipe_and_groups_entities() {
-        let req = AnalyzeRequest {
-            text: "Pasta cremosa de champiñones en 15 minutos con parmesano".into(),
-            collections: sample_collections(),
-            existing_tags: vec!["cocina".into(), "cena".into(), "docker".into()],
-            entity_labels: None,
-            content_kinds: None,
-            max_tags: Some(5),
-            collection_threshold: Some(0.35),
-            tag_threshold: Some(0.35),
-            entity_threshold: Some(0.45),
-        };
-        let built = build_schema_tasks(&req);
-        let recetas_label = build_collection_label(&req.collections[0]);
-        let dev_label = build_collection_label(&req.collections[1]);
-
-        let output = SpanOutput {
-            classifications: vec![
-                Classification {
-                    task: TASK_COLLECTION.into(),
-                    label: recetas_label,
-                    score: 0.94,
-                },
-                Classification {
-                    task: TASK_COLLECTION.into(),
-                    label: dev_label,
-                    score: 0.03,
-                },
-                Classification {
-                    task: TASK_CONTENT_KIND.into(),
-                    label: "receta".into(),
-                    score: 0.91,
-                },
-                Classification {
-                    task: TASK_TAGS.into(),
-                    label: "cocina".into(),
-                    score: 0.88,
-                },
-                Classification {
-                    task: TASK_TAGS.into(),
-                    label: "cena".into(),
-                    score: 0.62,
-                },
-                Classification {
-                    task: TASK_TAGS.into(),
-                    label: "docker".into(),
-                    score: 0.05,
-                },
-            ],
-            entities: vec![
-                Entity {
-                    text: "Pasta cremosa".into(),
-                    label: "plato".into(),
-                    score: 0.85,
-                    char_start: 0,
-                    char_end: 13,
-                    word_start: 0,
-                    word_end: 1,
-                    slot: 0,
-                    task: "entities".into(),
-                },
-                Entity {
-                    text: "champiñones".into(),
-                    label: "ingrediente".into(),
-                    score: 0.82,
-                    char_start: 17,
-                    char_end: 29,
-                    word_start: 3,
-                    word_end: 3,
-                    slot: 0,
-                    task: "entities".into(),
-                },
-                Entity {
-                    text: "parmesano".into(),
-                    label: "ingrediente".into(),
-                    score: 0.79,
-                    char_start: 48,
-                    char_end: 57,
-                    word_start: 8,
-                    word_end: 8,
-                    slot: 1,
-                    task: "entities".into(),
-                },
-                Entity {
-                    text: "15 minutos".into(),
-                    label: "tiempo".into(),
-                    score: 0.90,
-                    char_start: 33,
-                    char_end: 43,
-                    word_start: 5,
-                    word_end: 6,
-                    slot: 0,
-                    task: "entities".into(),
-                },
-            ],
-        };
-
-        let resp = map_span_output(&output, &built, &req, 28);
-        assert_eq!(resp.collection_id, "recetas");
-        assert!((resp.collection_score - 0.94).abs() < 1e-4);
-        assert_eq!(resp.content_kind.as_deref(), Some("receta"));
-        assert!(resp.tags.contains(&"cocina".to_string()));
-        assert!(resp.tags.contains(&"cena".to_string()));
-        assert!(!resp.tags.contains(&"docker".to_string()));
-        assert!(!resp.tags.contains(&"15-minutos".to_string()));
-        assert_eq!(resp.extracted.get("plato").and_then(|v| v.as_str()), Some("Pasta cremosa"));
-        assert_eq!(resp.extracted.get("tiempo").and_then(|v| v.as_str()), Some("15 minutos"));
-        let ingredients = resp.extracted.get("ingrediente").and_then(|v| v.as_array()).unwrap();
-        assert_eq!(ingredients.len(), 2);
+    fn normalize_tag_supports_unicode_es_zh_ja() {
+        assert_eq!(normalize_tag("#Recetas Rápidas!"), Some("recetas-rápidas".to_string()));
+        assert_eq!(normalize_tag("日本料理"), Some("日本料理".to_string()));
+        assert_eq!(normalize_tag("1234"), None);
     }
 
     #[test]
-    fn low_confidence_collection_falls_back_to_unsorted() {
-        let req = AnalyzeRequest {
-            text: "Hola que tal".into(),
-            collections: sample_collections(),
-            existing_tags: vec![],
-            entity_labels: None,
-            content_kinds: None,
-            max_tags: Some(5),
-            collection_threshold: Some(0.50),
-            tag_threshold: None,
-            entity_threshold: None,
-        };
-        let built = build_schema_tasks(&req);
-        let recetas_label = build_collection_label(&req.collections[0]);
-
-        let output = SpanOutput {
-            classifications: vec![Classification {
-                task: TASK_COLLECTION.into(),
-                label: recetas_label,
-                score: 0.22,
-            }],
-            entities: vec![],
-        };
-
-        let resp = map_span_output(&output, &built, &req, 12);
-        assert_eq!(resp.collection_id, "unsorted");
-    }
-
-    #[test]
-    fn normalize_tag_handles_accents_spaces_and_hashes() {
-        assert_eq!(normalize_tag(" #Pasta Cremosa! "), "pasta-cremosa");
-        assert_eq!(normalize_tag("C++/Rust"), "c-rust");
-        assert_eq!(normalize_tag("champiñones"), "champiñones");
+    fn dot_product_computes_unit_cosine() {
+        assert!((dot_product(&[0.6, 0.8], &[0.6, 0.8]) - 1.0).abs() < 1e-6);
     }
 }

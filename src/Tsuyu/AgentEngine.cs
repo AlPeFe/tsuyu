@@ -14,7 +14,8 @@ public sealed record OrganizeSuggestion(
     List<string> MatchedRules,
     string Engine,
     string? ContentKind = null,
-    JsonObject? Extracted = null);
+    JsonObject? Extracted = null,
+    float[]? Embedding = null);
 
 public static class AgentEngine
 {
@@ -387,6 +388,24 @@ public static class AgentEngine
             if (mergedExtracted.Count == 0) mergedExtracted = null;
         }
 
+        float[]? embedding = null;
+        if (node["embedding"] is JsonArray embArr && embArr.Count > 0)
+        {
+            var vec = new float[embArr.Count];
+            bool ok = true;
+            for (int i = 0; i < embArr.Count; i++)
+            {
+                if (embArr[i] is JsonValue jv && jv.TryGetValue<double>(out var dv))
+                    vec[i] = (float)dv;
+                else
+                {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) embedding = vec;
+        }
+
         return heuristicFallback with
         {
             CollectionId = chosenCol,
@@ -394,6 +413,7 @@ public static class AgentEngine
             Engine = "hybrid+encoder",
             ContentKind = !string.IsNullOrWhiteSpace(contentKind) ? contentKind : heuristicFallback.ContentKind,
             Extracted = mergedExtracted,
+            Embedding = embedding,
         };
     }
 
@@ -416,9 +436,9 @@ public static class AgentEngine
             {
                 text,
                 collections = collections.Select(c => new { id = c.Id, title = c.Title, description = c.Description }),
-                // Omit existingTags so gliner2-rs skips TASK_TAGS (~30-40% faster CPU inference)
-                existingTags = Array.Empty<string>(),
+                existingTags = existingTags.Take(64).ToArray(),
                 maxTags,
+                includeEmbedding = true,
             }), Encoding.UTF8, "application/json");
 
             using var resp = await EncoderHttp.SendAsync(req, ct);
@@ -612,37 +632,78 @@ public static class AgentEngine
         };
     }
 
-    public static async Task<JsonObject> AskVaultAsync(IVaultStore store, string question, int topK = 8, CancellationToken ct = default)
+    public static async Task<List<float[]>?> EmbedTextsAsync(
+        string encoderBaseUrl,
+        IReadOnlyList<string> texts,
+        string mode = "query",
+        CancellationToken ct = default)
     {
-        var tokens = Regex.Matches(question.ToLowerInvariant(), @"[a-z0-9áéíóúñ]{2,}")
-            .Select(m => m.Value).Where(t => !Stopwords.Contains(t)).Distinct().ToList();
-
-        var active = (await store.GetIndexAsync(ct)).Where(i => !i.Trashed);
-        var scored = new List<(double Score, BookmarkIndexEntry Item)>();
-        foreach (var item in active)
+        if (string.IsNullOrWhiteSpace(encoderBaseUrl) || texts.Count == 0) return null;
+        try
         {
-            var title = item.Title.ToLowerInvariant();
-            var excerpt = item.Excerpt.ToLowerInvariant();
-            var tags = string.Join(' ', item.Tags).ToLowerInvariant();
-            var domain = item.Domain.ToLowerInvariant();
-            double score = 0;
-            foreach (var tok in tokens)
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{encoderBaseUrl.TrimEnd('/')}/embed");
+            req.Content = new StringContent(JsonSerializer.Serialize(new
             {
-                if (title.Contains(tok)) score += 3.0;
-                if (tags.Contains(tok)) score += 2.5;
-                if (excerpt.Contains(tok)) score += 1.5;
-                if (domain.Contains(tok)) score += 1.0;
+                texts,
+                mode,
+            }), Encoding.UTF8, "application/json");
+
+            using var resp = await EncoderHttp.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode) return null;
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            var node = JsonNode.Parse(body)?.AsObject();
+            if (node?["embeddings"] is not JsonArray arr) return null;
+
+            var list = new List<float[]>(arr.Count);
+            foreach (var item in arr)
+            {
+                if (item is not JsonArray row || row.Count == 0) return null;
+                var vec = new float[row.Count];
+                for (int i = 0; i < row.Count; i++)
+                    vec[i] = (float)(row[i]?.GetValue<double>() ?? 0.0);
+                list.Add(vec);
             }
-            if (score > 0) scored.Add((score, item));
+            return list;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static Task<JsonObject> AskVaultAsync(IVaultStore store, string question, int topK = 8, CancellationToken ct = default) =>
+        AskVaultAsync(store, question, topK, semanticIndex: null, config: null, ct: ct);
+
+    public static async Task<JsonObject> AskVaultAsync(
+        IVaultStore store,
+        string question,
+        int topK,
+        SemanticIndex? semanticIndex,
+        JsonObject? config,
+        CancellationToken ct = default)
+    {
+        var active = (await store.GetIndexAsync(ct)).Where(i => !i.Trashed).ToList();
+        IReadOnlyDictionary<string, float>? semScores = null;
+        var encoderUrl = ResolveEncoderUrl(config);
+        if (semanticIndex is not null && !string.IsNullOrEmpty(encoderUrl) && !string.IsNullOrWhiteSpace(question))
+        {
+            await semanticIndex.IndexMissingAsync(encoderUrl, active, maxToEmbed: 32, ct);
+            var qVecs = await EmbedTextsAsync(encoderUrl, [question], mode: "query", ct);
+            if (qVecs is { Count: 1 })
+                semScores = semanticIndex.ScoreCandidates(qVecs[0], active.Select(a => a.Id));
         }
 
+        var ranked = SemanticIndex.HybridRank(question, active, semScores, limit: topK);
+        var byId = active.ToDictionary(x => x.Id, StringComparer.Ordinal);
         var matches = new JsonArray();
-        foreach (var (score, item) in scored.OrderByDescending(x => x.Score).Take(topK))
+        foreach (var hit in ranked)
         {
+            if (!byId.TryGetValue(hit.Id, out var item)) continue;
             var full = await store.GetBookmarkAsync(item.Id, ct);
             matches.Add(new JsonObject
             {
-                ["score"] = Math.Round(score, 2),
+                ["score"] = Math.Round(hit.Score, 3),
+                ["semanticScore"] = Math.Round(hit.SemanticScore, 3),
                 ["id"] = item.Id,
                 ["title"] = full?.Title ?? item.Title,
                 ["url"] = full?.Url ?? item.Url,
@@ -654,6 +715,12 @@ public static class AgentEngine
             });
         }
 
-        return new JsonObject { ["question"] = question, ["matchCount"] = matches.Count, ["matches"] = matches };
+        return new JsonObject
+        {
+            ["question"] = question,
+            ["semantic"] = semScores is not null,
+            ["matchCount"] = matches.Count,
+            ["matches"] = matches,
+        };
     }
 }

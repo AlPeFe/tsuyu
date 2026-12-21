@@ -32,7 +32,7 @@ RUN apt-get update \
     && apt-get purge -y --auto-remove curl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -u 10001 tsuyu \
-    && mkdir -p /models/gliner2-multi-v1 /home/tsuyu/.cache/huggingface \
+    && mkdir -p /models/e5-small /home/tsuyu/.cache/huggingface \
     && chown -R tsuyu:tsuyu /models /home/tsuyu
 
 COPY --from=build /src/target/release/tsuyu-encoder /usr/local/bin/tsuyu-encoder
@@ -41,7 +41,7 @@ ENV ORT_DYLIB_PATH=/usr/local/lib/libonnxruntime.so \
     HF_HOME=/home/tsuyu/.cache/huggingface \
     TSUYU_ENCODER_HOST=0.0.0.0 \
     TSUYU_ENCODER_PORT=8081 \
-    TSUYU_ENCODER_MODEL_DIR=/models/gliner2-multi-v1 \
+    TSUYU_ENCODER_MODEL_DIR=/models/e5-small \
     TSUYU_ENCODER_THREADS=4
 
 EXPOSE 8081
