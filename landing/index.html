@@ -101,11 +101,11 @@
 
         <div class="shot-frame">
           <div class="shot-bar">
-            <span class="shot-caption"><span class="led" aria-hidden="true"></span>Vista principal en modo Tarjetas (Putty Stone) — haz clic para ampliar</span>
+            <span class="shot-caption"><span class="led" aria-hidden="true"></span>Vista principal en modo Tarjetas con previsualizaciones web reales (Putty Stone) — haz clic para ampliar</span>
             <span class="pill pill-teal">CAPTURA REAL</span>
           </div>
-          <button type="button" class="shot-img-btn" data-zoom="./shots/shot-cards.png?v=3" data-title="Vista Tarjetas (tema claro Putty Stone) — colecciones, filtros con color y notas con portada">
-            <img src="./shots/shot-cards.png?v=3" alt="Captura real de Tsuyu en vista Tarjetas con colecciones y filtros" loading="eager" />
+          <button type="button" class="shot-img-btn" data-zoom="./shots/shot-cards.png?v=4" data-title="Vista Tarjetas (Putty Stone) — previsualizaciones web reales, colecciones y filtros">
+            <img src="./shots/shot-cards.png?v=4" alt="Captura real de Tsuyu en vista Tarjetas con previsualizaciones web reales, colecciones y filtros" loading="eager" />
           </button>
         </div>
 
@@ -128,24 +128,20 @@
 
         <div class="code-box">
           <div class="code-hdr">
-            <span><strong>Docker Compose</strong> · arranque base (local o GitHub)</span>
+            <span><strong>Docker Compose</strong> · un único comando (app + encoder CPU en standby ~6 MB)</span>
             <button type="button" class="key key-sm" data-copy="cmdBase">copiar</button>
           </div>
           <pre><code id="cmdBase">git clone https://github.com/AlPeFe/tsuyu.git
 cd tsuyu
-docker compose up -d</code></pre>
-        </div>
-
-        <div class="code-box">
-          <div class="code-hdr">
-            <span><strong>Con clasificación contextual ONNX</strong> · sidecar Rust en CPU</span>
-            <button type="button" class="key key-sm" data-copy="cmdEncoder">copiar</button>
-          </div>
-          <pre><code id="cmdEncoder">docker compose --profile encoder up -d</code></pre>
+docker compose up -d --build</code></pre>
         </div>
 
         <div class="callout">
-          <strong>Persistencia:</strong> el volumen <code>./data:/data</code> guarda tanto <code>server-settings.json</code> (permisos <code>0600</code>) como la bóveda local <code>/data/vault</code> si eliges modo sin GitHub.
+          <strong>Sin perfiles ni flags extra:</strong> <code>docker compose up -d --build</code> levanta Tsuyu junto a <code>tsuyu-encoder</code> en modo <em>lazy</em> (~6 MB de RAM, sin descargar nada). En el asistente web (o más adelante en <strong>Configuración</strong>) decides con una casilla si quieres activar la clasificación y búsqueda semántica en CPU (descarga automática de 43 MB verificada con SHA-256 desde GitHub Releases).
+        </div>
+
+        <div class="callout">
+          <strong>Persistencia:</strong> el volumen <code>./data:/data</code> guarda tanto <code>server-settings.json</code> (permisos <code>0600</code>) como la bóveda local <code>/data/vault</code> si eliges modo sin GitHub y el índice vectorial <code>/data/semantic-index.json</code>.
         </div>
       </section>
 
@@ -156,11 +152,11 @@ docker compose up -d</code></pre>
 
         <div class="shot-frame">
           <div class="shot-bar">
-            <span class="shot-caption"><span class="led" aria-hidden="true"></span>Asistente de primer arranque — elección entre bóveda local o GitHub privado</span>
+            <span class="shot-caption"><span class="led" aria-hidden="true"></span>Asistente de primer arranque — elección de bóveda y activación opcional del encoder semántico en CPU</span>
             <span class="pill pill-sky">SETUP</span>
           </div>
-          <button type="button" class="shot-img-btn" data-zoom="./shots/shot-wizard.png?v=3" data-title="Asistente de primer arranque: Guardar en local o Conectar con GitHub">
-            <img src="./shots/shot-wizard.png?v=3" alt="Captura del asistente inicial de Tsuyu eligiendo almacenamiento local o GitHub" loading="lazy" />
+          <button type="button" class="shot-img-btn" data-zoom="./shots/shot-wizard.png?v=4" data-title="Asistente de primer arranque: Local o GitHub + casilla opcional del encoder semántico en CPU (44 MB)">
+            <img src="./shots/shot-wizard.png?v=4" alt="Captura del asistente inicial de Tsuyu eligiendo almacenamiento local o GitHub y el encoder semántico en CPU" loading="lazy" />
           </button>
         </div>
 
@@ -218,17 +214,18 @@ docker compose up -d</code></pre>
         <div class="shot-frame">
           <div class="shot-bar">
             <div class="shot-tabs" role="tablist" aria-label="Galería de capturas">
-              <button type="button" class="shot-tab active" data-shot="./shots/shot-cards.png?v=3" data-cap="Tarjetas (Putty Stone) — colecciones, filtros de color y botones + Nota / + Añadir">Tarjetas (Putty)</button>
-              <button type="button" class="shot-tab" data-shot="./shots/shot-detail.png?v=3" data-cap="Detalle abierto — nota Markdown con imagen pegada y previsualización en vivo">Detalle + Nota</button>
-              <button type="button" class="shot-tab" data-shot="./shots/shot-moodboard.png?v=3" data-cap="Moodboard (Anodized Charcoal) — rejilla visual en tema oscuro">Moodboard (Dark)</button>
-              <button type="button" class="shot-tab" data-shot="./shots/shot-wizard.png?v=3" data-cap="Primer arranque — asistente sin .env para elegir Local o GitHub">Asistente inicial</button>
+              <button type="button" class="shot-tab active" data-shot="./shots/shot-cards.png?v=4" data-cap="Tarjetas (Putty Stone) — previsualizaciones web reales, colecciones, filtros de color y botones + Nota / + Añadir">Tarjetas (Putty)</button>
+              <button type="button" class="shot-tab" data-shot="./shots/shot-list.png?v=4" data-cap="Lista (Putty Stone) — filas compactas con miniaturas web reales, extracto, colección y acceso rápido">Lista (Putty)</button>
+              <button type="button" class="shot-tab" data-shot="./shots/shot-detail.png?v=4" data-cap="Detalle abierto — previsualización web real, nota Markdown con imagen pegada y edición en vivo">Detalle + Nota</button>
+              <button type="button" class="shot-tab" data-shot="./shots/shot-moodboard.png?v=4" data-cap="Moodboard (Anodized Charcoal) — rejilla visual con portadas web reales en tema oscuro">Moodboard (Dark)</button>
+              <button type="button" class="shot-tab" data-shot="./shots/shot-wizard.png?v=4" data-cap="Primer arranque — asistente sin .env para elegir Local o GitHub y activar/desactivar el encoder CPU">Asistente inicial</button>
             </div>
             <span class="pill">CLIC PARA AMPLIAR</span>
           </div>
-          <button id="galleryZoomBtn" type="button" class="shot-img-btn" data-zoom="./shots/shot-cards.png?v=3" data-title="Tarjetas (Putty Stone) — colecciones, filtros de color y botones + Nota / + Añadir">
-            <img id="galleryImg" src="./shots/shot-cards.png?v=3" alt="Captura interactiva de Tsuyu" loading="lazy" />
+          <button id="galleryZoomBtn" type="button" class="shot-img-btn" data-zoom="./shots/shot-cards.png?v=4" data-title="Tarjetas (Putty Stone) — previsualizaciones web reales, colecciones, filtros de color y botones + Nota / + Añadir">
+            <img id="galleryImg" src="./shots/shot-cards.png?v=4" alt="Captura interactiva de Tsuyu" loading="lazy" />
           </button>
-          <div id="galleryCaption" class="shot-caption">Tarjetas (Putty Stone) — colecciones, filtros de color y botones + Nota / + Añadir</div>
+          <div id="galleryCaption" class="shot-caption">Tarjetas (Putty Stone) — previsualizaciones web reales, colecciones, filtros de color y botones + Nota / + Añadir</div>
         </div>
 
         <ul class="wiki-list">
@@ -245,15 +242,15 @@ docker compose up -d</code></pre>
 
         <div class="shot-thumbs">
           <div class="shot-frame">
-            <div class="shot-bar"><span class="shot-caption">Detalle con nota Markdown e imagen pegada</span></div>
-            <button type="button" class="shot-img-btn" data-zoom="./shots/shot-detail.png?v=3" data-title="Panel de detalle con nota Markdown, botón adjuntar y vista previa de imagen pegada">
-              <img src="./shots/shot-detail.png?v=3" alt="Panel de detalle de nota con imagen adjunta" loading="lazy" />
+            <div class="shot-bar"><span class="shot-caption">Detalle con vista previa web, nota Markdown e imagen pegada</span></div>
+            <button type="button" class="shot-img-btn" data-zoom="./shots/shot-detail.png?v=4" data-title="Panel de detalle con vista previa web, nota Markdown, botón adjuntar e imagen pegada">
+              <img src="./shots/shot-detail.png?v=4" alt="Panel de detalle con previsualización web y nota con imagen adjunta" loading="lazy" />
             </button>
           </div>
           <div class="shot-frame">
-            <div class="shot-bar"><span class="shot-caption">Vista Moodboard en modo oscuro</span></div>
-            <button type="button" class="shot-img-btn" data-zoom="./shots/shot-moodboard.png?v=3" data-title="Vista Moodboard en tema oscuro Anodized Charcoal">
-              <img src="./shots/shot-moodboard.png?v=3" alt="Vista Moodboard de Tsuyu en tema oscuro" loading="lazy" />
+            <div class="shot-bar"><span class="shot-caption">Vista Lista compacta con miniaturas web reales</span></div>
+            <button type="button" class="shot-img-btn" data-zoom="./shots/shot-list.png?v=4" data-title="Vista Lista compacta en Putty Stone con miniaturas web reales">
+              <img src="./shots/shot-list.png?v=4" alt="Vista Lista de Tsuyu con miniaturas web reales" loading="lazy" />
             </button>
           </div>
         </div>
@@ -326,10 +323,11 @@ docker compose up -d</code></pre>
       <!-- 06 -->
       <section id="clasificacion-onnx" class="wiki-sec">
         <h2><span class="slot-num">06</span> Clasificación y búsqueda semántica en CPU</h2>
-        <p>Si arrancas con <code>--profile encoder</code>, el servicio <code>tsuyu-encoder</code> ejecuta un bi-encoder multilingüe en <strong>Rust + ONNX Runtime</strong> (<code>tsuyu-e5-small-es-en-zh-ja-int8</code>, <strong>43 MB</strong>) sobre CPU en red interna (puerto <code>8081</code>), sin Ollama ni GPU.</p>
+        <p>El servicio <code>tsuyu-encoder</code> ejecuta un bi-encoder multilingüe en <strong>Rust + ONNX Runtime</strong> (<code>tsuyu-e5-small-es-en-zh-ja-int8</code>, <strong>43 MB</strong>) sobre CPU en red interna (puerto <code>8081</code>), sin Ollama ni GPU. Se activa o desactiva en caliente desde el <strong>asistente inicial</strong> o en <strong>Configuración</strong>.</p>
         <ul class="wiki-list">
+          <li><strong>Arranque perezoso y descarga verificada:</strong> con <code>TSUYU_ENCODER_LAZY=true</code> arranca dormido (~6 MB RAM) sin bajar nada. Cuando lo activas, descarga automáticamente los 43 MB desde GitHub Releases (<code>model-e5-small-v1</code>) comprobando su firma <strong>SHA-256</strong>.</li>
           <li><strong>Ultra-rápido en hardware modesto:</strong> ~19 ms al clasificar un enlace y ~6 ms por búsqueda semántica en un Intel N100, con soporte para español, inglés, chino y japonés.</li>
-          <li><strong>Búsqueda híbrida real:</strong> combina coincidencia exacta con similitud semántica (<code>GET /api/search</code>) guardando los vectores en <code>/data/semantic-index.json</code> sin ensuciar el vault Git.</li>
+          <li><strong>Búsqueda híbrida real:</strong> combina coincidencia exacta con similitud semántica (<code>GET /api/search</code>) guardando los vectores en <code>/data/semantic-index.json</code> sin ensuciar el vault Git, con botón <strong>Reindexar</strong> en Configuración.</li>
           <li><strong>Consumo mínimo en reposo:</strong> con <code>TSUYU_ENCODER_LOW_RAM=true</code> y <code>TSUYU_ENCODER_IDLE_SECS=300</code>, libera el modelo tras 5 min (~15–20 MiB RAM en reposo) y recarga bajo demanda en ~105 ms.</li>
         </ul>
       </section>
@@ -381,7 +379,9 @@ docker compose up -d</code></pre>
               <tr><td><code>TSUYU_GITHUB_TOKEN</code></td><td>*(asistente)*</td><td>Token de GitHub (solo si prefieres configurarlo por entorno en vez del asistente).</td></tr>
               <tr><td><code>TSUYU_GITHUB_CLIENT_ID</code></td><td><code>Ov23li…</code></td><td>Client ID público de la OAuth App para Device Flow (ya preconfigurado por defecto).</td></tr>
               <tr><td><code>TSUYU_API_KEY</code></td><td>*(vacío)*</td><td>Clave opcional para proteger acceso web/API cuando expones la instancia fuera de LAN.</td></tr>
-              <tr><td><code>TSUYU_ENCODER_URL</code></td><td>*(vacío)*</td><td>URL del sidecar ONNX, p. ej. <code>http://tsuyu-encoder:8081</code>.</td></tr>
+              <tr><td><code>TSUYU_ENCODER_URL</code></td><td><code>http://tsuyu-encoder:8081</code></td><td>URL interna del sidecar ONNX (se activa/desactiva desde la web).</td></tr>
+              <tr><td><code>TSUYU_ENCODER_LAZY</code></td><td><code>true</code></td><td>Arranca el encoder dormido (~6 MB RAM) hasta que se active o reciba una petición.</td></tr>
+              <tr><td><code>TSUYU_ENCODER_MODEL_BASE_URL</code></td><td><code>…/model-e5-small-v1</code></td><td>URL HTTPS base (GitHub Releases) desde la que descarga el modelo verificado con SHA-256.</td></tr>
               <tr><td><code>TSUYU_PORT</code></td><td><code>8765</code></td><td>Puerto expuesto por Docker Compose en el host.</td></tr>
             </tbody>
           </table>

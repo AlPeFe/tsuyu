@@ -102,9 +102,11 @@ const state = {
   branch: "main",
   storageMode: "",
   githubDeviceFlowConfigured: false,
+  encoderAvailable: false,
   encoderConfigured: false,
+  semanticIndexedCount: 0,
   headSha: "",
-  config: { ui: { theme: "light", viewMode: "list", sortBy: "created_desc" }, agent: { mode: "encoder" }, extension: {} },
+  config: { ui: { theme: "light", viewMode: "list", sortBy: "created_desc" }, agent: { enabled: true, mode: "encoder" }, extension: {} },
   collections: [],
   filters: [],
   items: [],
@@ -115,6 +117,14 @@ const state = {
   selected: null,
   selectedSnapshot: null,
 };
+
+function isSemanticEnabled() {
+  if (!state.encoderAvailable) return false;
+  const ag = state.config?.agent || {};
+  if (ag.enabled === false) return false;
+  const mode = String(ag.mode || "encoder").trim().toLowerCase();
+  return !["heuristic", "off", "disabled"].includes(mode);
+}
 let semanticSearchTimer = null;
 let semanticSearchSeq = 0;
 let modalLocked = false;
@@ -295,7 +305,9 @@ async function syncState(forceRemote = false) {
       const health = await hResp.json();
       state.storageMode = health.storageMode || "";
       state.githubDeviceFlowConfigured = Boolean(health.githubDeviceFlowConfigured);
-      state.encoderConfigured = Boolean(health.encoderConfigured || health.semanticSearchEnabled);
+      state.encoderAvailable = Boolean(health.encoderAvailable ?? health.encoderConfigured ?? health.semanticSearchEnabled);
+      state.encoderConfigured = state.encoderAvailable;
+      state.semanticIndexedCount = Number(health.semanticIndexedCount || 0);
       if (!health.configured) {
         setLed("ok");
         $("repoHeader").textContent = "pendiente de configurar";
@@ -866,6 +878,30 @@ function generateRandomKey() {
 
 function openSetupWizard({ firstRun = false } = {}) {
   const closeBtn = firstRun ? "" : `<button id="mX" class="key key-sm">x</button>`;
+  let wizEnableEncoder = firstRun ? state.encoderAvailable : isSemanticEnabled();
+
+  function renderEncoderOptionBox() {
+    if (!state.encoderAvailable) return "";
+    return `
+      <label class="setup-ai-box">
+        <input id="wizEnableEncoder" type="checkbox" ${wizEnableEncoder ? "checked" : ""} />
+        <div class="setup-ai-copy">
+          <div class="setup-ai-title">
+            <span>Clasificación automática y búsqueda semántica en CPU</span>
+            <span class="pill pill-amber">44 MB · ES/EN/ZH/JA</span>
+          </div>
+          <div class="setup-ai-desc">
+            100% local, sin GPU ni Ollama. Si lo activas, descarga el modelo verificado (SHA-256) desde GitHub Releases y se duerme en ~16 MiB tras 5 min; si lo desactivas, solo usa reglas locales (~5 MB en reposo). Puedes cambiarlo en Ajustes cuando quieras.
+          </div>
+        </div>
+      </label>
+    `;
+  }
+
+  function bindEncoderToggle() {
+    const el = $("wizEnableEncoder");
+    if (el) el.onchange = () => { wizEnableEncoder = el.checked; };
+  }
 
   function renderChoice() {
     openModal(`
@@ -886,8 +922,10 @@ function openSetupWizard({ firstRun = false } = {}) {
           <div class="setup-choice-desc">Sincroniza con un repositorio <strong>privado</strong> en tu cuenta de GitHub con historial completo.</div>
         </button>
       </div>
+      ${firstRun ? renderEncoderOptionBox() : ""}
     `, { locked: firstRun });
     if ($("mX")) $("mX").onclick = () => closeModal(true);
+    bindEncoderToggle();
     $("wizChooseLocal").onclick = renderLocal;
     $("wizChooseGh").onclick = () => renderGitHubAuth("device");
   }
@@ -901,6 +939,7 @@ function openSetupWizard({ firstRun = false } = {}) {
       <div class="setup-notice">
         Tus marcadores, notas e imágenes se guardarán directamente en el volumen persistente local del servidor (sin necesidad de GitHub).
       </div>
+      ${firstRun ? renderEncoderOptionBox() : ""}
       <div class="field">
         <label>clave de acceso (opcional — déjalo vacío si solo accedes en red local)</label>
         <div class="row">
@@ -914,17 +953,20 @@ function openSetupWizard({ firstRun = false } = {}) {
       </div>
     `, { locked: firstRun });
     if ($("mX")) $("mX").onclick = () => closeModal(true);
+    bindEncoderToggle();
     $("wizBack").onclick = renderChoice;
     $("wizGenKey").onclick = () => { $("wizLocalKey").value = generateRandomKey(); };
     $("wizSaveLocal").onclick = () => withButtonBusy($("wizSaveLocal"), "preparando…", async () => {
       const apiKey = $("wizLocalKey").value.trim();
-      await api("/api/setup/local", { method: "POST", body: { apiKey }, label: "configurando…" });
+      const body = { apiKey };
+      if (firstRun && state.encoderAvailable) body.enableEncoder = wizEnableEncoder;
+      await api("/api/setup/local", { method: "POST", body, label: "configurando…" });
       setApiKey(apiKey);
       try { localStorage.removeItem(STATE_CACHE_KEY); } catch {}
       closeModal(true);
       connectEvents();
       await syncState(false);
-      toast("almacenamiento local listo");
+      toast(body.enableEncoder ? "bóveda lista · descargando modelo CPU en segundo plano" : "almacenamiento local listo");
     });
   }
 
@@ -1072,6 +1114,7 @@ function openSetupWizard({ firstRun = false } = {}) {
         <input id="wizConfirmCreate" type="checkbox" checked />
         Confirmo crear o usar este repositorio privado en mi cuenta de GitHub
       </label>
+      ${firstRun ? renderEncoderOptionBox() : ""}
       <div class="field">
         <label>clave de acceso a la app (opcional — déjalo vacío si solo accedes en red local)</label>
         <div class="row">
@@ -1086,6 +1129,7 @@ function openSetupWizard({ firstRun = false } = {}) {
     `, { locked: firstRun });
 
     if ($("mX")) $("mX").onclick = () => closeModal(true);
+    bindEncoderToggle();
     $("wizBackGh").onclick = () => renderGitHubAuth("device");
     $("wizGenGhKey").onclick = () => { $("wizGhApiKey").value = generateRandomKey(); };
     if ($("wizExistingRepo")) {
@@ -1113,15 +1157,17 @@ function openSetupWizard({ firstRun = false } = {}) {
       const repo = $("wizRepoName").value.trim();
       if (!repo) { toast("indica un nombre de repositorio"); return; }
       const apiKey = $("wizGhApiKey").value.trim();
+      const ghBody = {
+        sessionId: authInfo.sessionId,
+        repo,
+        createIfMissing: true,
+        apiKey,
+      };
+      if (firstRun && state.encoderAvailable) ghBody.enableEncoder = wizEnableEncoder;
       const res = await api("/api/setup/github/complete", {
         method: "POST",
         label: "inicializando…",
-        body: {
-          sessionId: authInfo.sessionId,
-          repo,
-          createIfMissing: true,
-          apiKey,
-        },
+        body: ghBody,
       });
       setApiKey(apiKey);
       try { localStorage.removeItem(STATE_CACHE_KEY); } catch {}
@@ -1448,9 +1494,15 @@ function openEditColModal(col) {
 
 function openConfigModal() {
   const c = state.config;
+  const encEnabled = isSemanticEnabled();
   const storageSummary = state.storageMode === "local"
     ? `<span class="pill pill-teal">LOCAL</span> <span>carpeta local del servidor</span>`
     : `<span class="pill pill-sky">GITHUB</span> <span>${esc(state.repo || "sin configurar")}</span>`;
+  const encoderStatusBadge = !state.encoderAvailable
+    ? `<span class="pill">NO DISPONIBLE</span> <span>sidecar tsuyu-encoder no conectado</span>`
+    : encEnabled
+      ? `<span class="pill pill-teal">ACTIVO</span> <span>${state.semanticIndexedCount} indexados · 44 MB CPU</span>`
+      : `<span class="pill pill-amber">DESACTIVADO</span> <span>solo reglas locales (~5 MB en reposo)</span>`;
   openModal(`
     <div class="modal-hdr"><h2>configuración</h2><button id="mX" class="key key-sm">x</button></div>
     <div class="field">
@@ -1460,6 +1512,24 @@ function openConfigModal() {
         <option value="dark" ${c.ui?.theme === "dark" ? "selected" : ""}>charcoal (oscuro)</option>
       </select>
     </div>
+
+    <div class="config-section">
+      <h3>clasificación y búsqueda semántica (cpu)</h3>
+      <div class="row-between">
+        <div id="cfgEncStatus" style="display:flex;align-items:center;gap:8px;font-size:12px;min-width:0;overflow-wrap:anywhere">${encoderStatusBadge}</div>
+        ${state.encoderAvailable ? `<button id="cfgReindex" type="button" class="key key-sm" ${encEnabled ? "" : "disabled"}>reindexar</button>` : ""}
+      </div>
+      ${state.encoderAvailable ? `
+        <label class="setup-ai-box" style="margin-top:2px">
+          <input id="cfgEncoderToggle" type="checkbox" ${encEnabled ? "checked" : ""} />
+          <div class="setup-ai-copy">
+            <div class="setup-ai-title"><span>Activar encoder semántico local (ES/EN/ZH/JA)</span></div>
+            <div class="setup-ai-desc">Clasifica marcadores automáticamente por significado y activa la búsqueda semántica en CPU. Al activarlo por primera vez descarga el modelo (~44 MB) verificado con SHA-256 desde GitHub Releases y se descarga de RAM tras 5 min sin uso.</div>
+          </div>
+        </label>
+      ` : `<div style="font-size:11.5px;color:var(--muted)">Arranca con <code>docker compose up -d</code> o define <code>TSUYU_ENCODER_URL</code> para activar el encoder local en CPU.</div>`}
+    </div>
+
     <div class="row-end"><button id="cfgSave" class="key key-accent key-sm">guardar ajustes</button></div>
 
     <div class="config-section">
@@ -1493,11 +1563,37 @@ function openConfigModal() {
   `);
   $("mX").onclick = closeModal;
   if ($("cfgStorage")) $("cfgStorage").onclick = () => openSetupWizard({ firstRun: false });
+  if ($("cfgEncoderToggle") && $("cfgReindex")) {
+    $("cfgEncoderToggle").onchange = () => {
+      $("cfgReindex").disabled = !$("cfgEncoderToggle").checked;
+    };
+  }
+  if ($("cfgReindex")) {
+    $("cfgReindex").onclick = () => withButtonBusy($("cfgReindex"), "indexando…", async () => {
+      const res = await api("/api/search/reindex", { method: "POST", label: "indexando…" });
+      state.semanticIndexedCount = Number(res.totalIndexed || 0);
+      if ($("cfgEncStatus")) {
+        $("cfgEncStatus").innerHTML = `<span class="pill pill-teal">ACTIVO</span> <span>${state.semanticIndexedCount} indexados · 44 MB CPU</span>`;
+      }
+      toast(`índice semántico actualizado (${res.totalIndexed}/${res.totalActive})`);
+    });
+  }
   $("cfgSave").onclick = () => withButtonBusy($("cfgSave"), "guardando…", async () => {
+    const wasEnabled = isSemanticEnabled();
     state.config.ui = { ...(state.config.ui || {}), theme: $("cfgTheme").value };
+    if ($("cfgEncoderToggle")) {
+      const wantEnc = $("cfgEncoderToggle").checked;
+      state.config.agent = { ...(state.config.agent || {}), enabled: true, mode: wantEnc ? "encoder" : "heuristic" };
+      if (!wantEnc) {
+        state.semanticQuery = "";
+        state.semanticRanks = new Map();
+      }
+    }
     await api("/api/config?async=true", { method: "PUT", body: state.config, label: "guardando…" });
     applyThemeAndUi();
-    toast("configuración guardada");
+    renderGrid();
+    const nowEnabled = isSemanticEnabled();
+    toast(!wasEnabled && nowEnabled ? "encoder activado · preparando modelo en segundo plano" : "configuración guardada");
     closeModal();
   });
   $("impGo").onclick = async () => {
@@ -1622,7 +1718,7 @@ function bindEvents() {
     state.query = e.target.value;
     const trimmed = state.query.trim();
     clearTimeout(semanticSearchTimer);
-    if (!trimmed || trimmed.length < 3 || !state.encoderConfigured) {
+    if (!trimmed || trimmed.length < 3 || !isSemanticEnabled()) {
       state.semanticQuery = "";
       state.semanticRanks = new Map();
       renderSidebar();

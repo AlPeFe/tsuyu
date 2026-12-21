@@ -89,4 +89,20 @@ public sealed class SemanticSearchTests
         Assert.Equal(4, parsed.Embedding!.Length);
         Assert.Equal(0.3f, parsed.Embedding[2], 4);
     }
+
+    [Fact]
+    public void IsEncoderEnabled_RespectsVaultAgentModeToggle()
+    {
+        var encCfg = Models.DefaultConfig();
+        Assert.True(AgentEngine.IsEncoderEnabled(encCfg, envOverride: "http://tsuyu-encoder:8081"));
+        Assert.False(AgentEngine.IsEncoderEnabled(encCfg, envOverride: ""));
+
+        var heuristicCfg = Models.DefaultConfig();
+        Models.SetNested(heuristicCfg, "agent.mode", JsonValue.Create("heuristic"));
+        Assert.False(AgentEngine.IsEncoderEnabled(heuristicCfg, envOverride: "http://tsuyu-encoder:8081"));
+
+        var disabledCfg = Models.DefaultConfig();
+        Models.SetNested(disabledCfg, "agent.enabled", JsonValue.Create(false));
+        Assert.False(AgentEngine.IsEncoderEnabled(disabledCfg, envOverride: "http://tsuyu-encoder:8081"));
+    }
 }

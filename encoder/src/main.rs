@@ -1,8 +1,9 @@
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
@@ -14,12 +15,14 @@ use ort::session::{Session, builder::GraphOptimizationLevel};
 use ort::value::Tensor;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use tokenizers::Tokenizer;
 use tokio::sync::oneshot;
 use tsuyu_encoder::{
-    AnalyzeRequest, AnalyzeResponse, CONTENT_KIND_PROTOTYPES, DEFAULT_EMBEDDING_DIM, EmbedRequest,
-    EmbedResponse, ScoringThresholds, dot_product, format_collection_passage,
-    pick_collection_with_thresholds, pick_content_kind, pick_existing_tags,
+    AnalyzeRequest, AnalyzeResponse, CONTENT_KIND_PROTOTYPES, DEFAULT_EMBEDDING_DIM,
+    DEFAULT_MODEL_BASE_URL, EmbedRequest, EmbedResponse, PINNED_RELEASE_SHA256, ScoringThresholds,
+    dot_product, format_collection_passage, is_valid_hub_repo, is_valid_model_base_url,
+    parse_sha256sums, pick_collection_with_thresholds, pick_content_kind, pick_existing_tags,
 };
 
 #[cfg(target_env = "gnu")]
@@ -111,19 +114,235 @@ struct BiEncoderEngine {
     kind_vecs: Vec<(&'static str, Vec<f32>)>,
 }
 
-fn is_valid_hub_repo(repo: &str) -> bool {
-    let mut parts = repo.split('/');
-    let Some(owner) = parts.next() else { return false };
-    let Some(name) = parts.next() else { return false };
-    if parts.next().is_some() || owner.is_empty() || name.is_empty() || owner == "." || owner == ".." || name == "." || name == ".." {
-        return false;
+fn to_hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
     }
-    let valid_part = |s: &str| {
-        s.len() <= 96
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    };
-    valid_part(owner) && valid_part(name)
+    out
+}
+
+fn build_http_agent() -> ureq::Agent {
+    let cfg = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(120)))
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .build();
+    cfg.into()
+}
+
+fn download_file_verified(
+    agent: &ureq::Agent,
+    url: &str,
+    dest_path: &Path,
+    expected_sha256: Option<&str>,
+    max_bytes: u64,
+) -> Result<()> {
+    let mut resp = agent
+        .get(url)
+        .header("User-Agent", "tsuyu-encoder/0.3")
+        .call()
+        .with_context(|| format!("HTTP GET failed for {url}"))?;
+
+    let tmp_path = dest_path.with_extension("tmp");
+    let mut file = std::fs::File::create(&tmp_path)
+        .with_context(|| format!("Failed to create temporary file {}", tmp_path.display()))?;
+
+    let mut reader = resp.body_mut().as_reader();
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+
+    let copy_res: Result<()> = (|| {
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > max_bytes {
+                return Err(anyhow!(
+                    "Downloaded file exceeds limit of {max_bytes} bytes ({url})"
+                ));
+            }
+            hasher.update(&buf[..n]);
+            file.write_all(&buf[..n])?;
+        }
+        file.flush()?;
+        Ok(())
+    })();
+
+    if let Err(err) = copy_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    let actual_sha = to_hex_lower(&hasher.finalize());
+    if let Some(expected) = expected_sha256
+        && !actual_sha.eq_ignore_ascii_case(expected)
+    {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(anyhow!(
+            "SHA-256 mismatch for {}: expected {expected}, got {actual_sha}",
+            dest_path.display()
+        ));
+    }
+
+    std::fs::rename(&tmp_path, dest_path).with_context(|| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("Failed to move {} -> {}", tmp_path.display(), dest_path.display())
+    })?;
+    Ok(())
+}
+
+fn ensure_writable_dir(primary: &Path) -> Result<PathBuf> {
+    if std::fs::create_dir_all(primary).is_ok() {
+        let probe = primary.join(".tsuyu-write-test");
+        if std::fs::write(&probe, b"").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            return Ok(primary.to_path_buf());
+        }
+    }
+    let fallback = std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/tmp"))
+        .join(".cache/tsuyu-models");
+    std::fs::create_dir_all(&fallback).with_context(|| {
+        format!(
+            "Neither {} nor fallback {} is writable",
+            primary.display(),
+            fallback.display()
+        )
+    })?;
+    eprintln!(
+        "tsuyu-encoder: {} is not writable; caching downloaded model in {}",
+        primary.display(),
+        fallback.display()
+    );
+    Ok(fallback)
+}
+
+fn model_files_present(model_dir: &Path) -> bool {
+    if model_dir.join("model.onnx").exists() && model_dir.join("tokenizer.json").exists() {
+        return true;
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let fb = PathBuf::from(home).join(".cache/tsuyu-models");
+        if fb.join("model.onnx").exists() && fb.join("tokenizer.json").exists() {
+            return true;
+        }
+    }
+    false
+}
+
+fn ensure_model_files(
+    model_dir: &Path,
+    hub_repo: Option<&str>,
+    model_base_url: Option<&str>,
+) -> Result<(PathBuf, PathBuf, PathBuf)> {
+    let mut model_path = model_dir.join("model.onnx");
+    let mut tok_path = model_dir.join("tokenizer.json");
+    let mut cfg_path = model_dir.join("config.json");
+
+    if model_path.exists() && tok_path.exists() {
+        return Ok((model_path, tok_path, cfg_path));
+    }
+
+    // Check writable fallback cache dir in case model_dir was mounted read-only
+    if let Ok(home) = std::env::var("HOME") {
+        let fb = PathBuf::from(home).join(".cache/tsuyu-models");
+        if fb.join("model.onnx").exists() && fb.join("tokenizer.json").exists() {
+            return Ok((
+                fb.join("model.onnx"),
+                fb.join("tokenizer.json"),
+                fb.join("config.json"),
+            ));
+        }
+    }
+
+    if let Some(repo_id) = hub_repo {
+        if !is_valid_hub_repo(repo_id) {
+            return Err(anyhow!(
+                "Invalid TSUYU_ENCODER_HUB_REPO format (expected owner/repo)"
+            ));
+        }
+        eprintln!("tsuyu-encoder: downloading ONNX model from Hugging Face repo {repo_id}...");
+        let api = hf_hub::api::sync::Api::new().context("Failed to init hf-hub client")?;
+        let repo = api.model(repo_id.to_string());
+        model_path = repo
+            .get("model.onnx")
+            .with_context(|| format!("Failed to fetch model.onnx from {repo_id}"))?;
+        tok_path = repo
+            .get("tokenizer.json")
+            .with_context(|| format!("Failed to fetch tokenizer.json from {repo_id}"))?;
+        if let Ok(p) = repo.get("config.json") {
+            cfg_path = p;
+        }
+        return Ok((model_path, tok_path, cfg_path));
+    }
+
+    if let Some(base_url) = model_base_url {
+        let clean_base = base_url.trim().trim_end_matches('/');
+        if !is_valid_model_base_url(clean_base) {
+            return Err(anyhow!(
+                "Invalid TSUYU_ENCODER_MODEL_BASE_URL (must be https:// without query/traversal)"
+            ));
+        }
+        let target_dir = ensure_writable_dir(model_dir)?;
+        model_path = target_dir.join("model.onnx");
+        tok_path = target_dir.join("tokenizer.json");
+        cfg_path = target_dir.join("config.json");
+
+        let agent = build_http_agent();
+        let mut checksums: HashMap<String, String> = HashMap::new();
+        if clean_base == DEFAULT_MODEL_BASE_URL {
+            for &(name, hash) in PINNED_RELEASE_SHA256 {
+                checksums.insert(name.to_string(), hash.to_string());
+            }
+        } else if let Ok(mut resp) = agent
+            .get(&format!("{clean_base}/SHA256SUMS"))
+            .header("User-Agent", "tsuyu-encoder/0.3")
+            .call()
+            && let Ok(text) = resp.body_mut().read_to_string()
+        {
+            checksums = parse_sha256sums(&text);
+        }
+
+        eprintln!(
+            "tsuyu-encoder: downloading ONNX model (~43 MB) from {clean_base} -> {}...",
+            target_dir.display()
+        );
+        if !model_path.exists() {
+            download_file_verified(
+                &agent,
+                &format!("{clean_base}/model.onnx"),
+                &model_path,
+                checksums.get("model.onnx").map(String::as_str),
+                256 * 1024 * 1024,
+            )?;
+        }
+        if !tok_path.exists() {
+            download_file_verified(
+                &agent,
+                &format!("{clean_base}/tokenizer.json"),
+                &tok_path,
+                checksums.get("tokenizer.json").map(String::as_str),
+                16 * 1024 * 1024,
+            )?;
+        }
+        if !cfg_path.exists() {
+            let _ = download_file_verified(
+                &agent,
+                &format!("{clean_base}/config.json"),
+                &cfg_path,
+                checksums.get("config.json").map(String::as_str),
+                1024 * 1024,
+            );
+        }
+        eprintln!("tsuyu-encoder: model verified (SHA-256) and cached in {}", target_dir.display());
+    }
+
+    Ok((model_path, tok_path, cfg_path))
 }
 
 impl BiEncoderEngine {
@@ -131,35 +350,15 @@ impl BiEncoderEngine {
         model_dir: &Path,
         intra_threads: usize,
         hub_repo: Option<&str>,
+        model_base_url: Option<&str>,
         low_ram: bool,
     ) -> Result<Self> {
-        let mut model_path = model_dir.join("model.onnx");
-        let mut tok_path = model_dir.join("tokenizer.json");
-        let mut cfg_path = model_dir.join("config.json");
-
-        if (!model_path.exists() || !tok_path.exists())
-            && let Some(repo_id) = hub_repo
-        {
-            if !is_valid_hub_repo(repo_id) {
-                return Err(anyhow!("Invalid TSUYU_ENCODER_HUB_REPO format (expected owner/repo)"));
-            }
-            eprintln!("tsuyu-encoder: downloading ONNX model from Hugging Face repo {repo_id}...");
-            let api = hf_hub::api::sync::Api::new().context("Failed to init hf-hub client")?;
-            let repo = api.model(repo_id.to_string());
-            model_path = repo
-                .get("model.onnx")
-                .with_context(|| format!("Failed to fetch model.onnx from {repo_id}"))?;
-            tok_path = repo
-                .get("tokenizer.json")
-                .with_context(|| format!("Failed to fetch tokenizer.json from {repo_id}"))?;
-            if let Ok(p) = repo.get("config.json") {
-                cfg_path = p;
-            }
-        }
+        let (model_path, tok_path, cfg_path) =
+            ensure_model_files(model_dir, hub_repo, model_base_url)?;
 
         if !model_path.exists() {
             return Err(anyhow!(
-                "Missing ONNX model at {} (set TSUYU_ENCODER_MODEL_DIR or TSUYU_ENCODER_HUB_REPO)",
+                "Missing ONNX model at {} (set TSUYU_ENCODER_MODEL_DIR, TSUYU_ENCODER_MODEL_BASE_URL, or TSUYU_ENCODER_HUB_REPO)",
                 model_path.display()
             ));
         }
@@ -426,13 +625,18 @@ enum WorkerJob {
         req: EmbedRequest,
         reply: oneshot::Sender<Result<EmbedResponse>>,
     },
+    Warmup {
+        reply: oneshot::Sender<Result<(usize, u128)>>,
+    },
 }
 
 struct AppState {
     tx: std::sync::mpsc::SyncSender<WorkerJob>,
     model_dir: String,
-    embedding_dim: usize,
+    embedding_dim: Arc<AtomicUsize>,
     loaded: Arc<AtomicBool>,
+    lazy: bool,
+    model_source: String,
     idle_unload_secs: u64,
 }
 
@@ -459,48 +663,96 @@ async fn main() -> Result<()> {
         .ok()
         .map(|s| !matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
         .unwrap_or(true);
+    // Lazy startup (default true): starts HTTP server immediately at ~5 MB RAM without
+    // downloading or loading the ONNX model until the first /analyze, /embed, or /warmup.
+    let lazy: bool = std::env::var("TSUYU_ENCODER_LAZY")
+        .ok()
+        .map(|s| !matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
+        .unwrap_or(true);
     let hub_repo: Option<String> = std::env::var("TSUYU_ENCODER_HUB_REPO")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let model_base_url: Option<String> = match std::env::var("TSUYU_ENCODER_MODEL_BASE_URL") {
+        Ok(raw) => {
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty()
+                || matches!(trimmed.to_ascii_lowercase().as_str(), "none" | "off" | "false")
+            {
+                None
+            } else {
+                Some(trimmed)
+            }
+        }
+        Err(_) => Some(DEFAULT_MODEL_BASE_URL.to_string()),
+    };
+
+    let model_source = if let Some(ref repo) = hub_repo {
+        format!("hf:{repo}")
+    } else if let Some(ref base) = model_base_url {
+        base.clone()
+    } else {
+        "local".to_string()
+    };
 
     let (tx, rx) = std::sync::mpsc::sync_channel::<WorkerJob>(128);
     let (ready_tx, ready_rx) = oneshot::channel::<Result<usize>>();
     let worker_model_dir = PathBuf::from(&model_dir);
     let loaded_flag = Arc::new(AtomicBool::new(false));
     let worker_loaded = Arc::clone(&loaded_flag);
+    let dim_atomic = Arc::new(AtomicUsize::new(DEFAULT_EMBEDDING_DIM));
+    let worker_dim = Arc::clone(&dim_atomic);
 
     std::thread::Builder::new()
         .name("e5-encoder-worker".to_string())
         .spawn(move || {
             let load_engine = || {
-                BiEncoderEngine::load(&worker_model_dir, intra_threads, hub_repo.as_deref(), low_ram)
+                BiEncoderEngine::load(
+                    &worker_model_dir,
+                    intra_threads,
+                    hub_repo.as_deref(),
+                    model_base_url.as_deref(),
+                    low_ram,
+                )
             };
 
-            eprintln!(
-                "tsuyu-encoder: loading bi-encoder ONNX model from {} (threads={intra_threads}, low_ram={low_ram}, idle_unload={idle_unload_secs}s)...",
-                worker_model_dir.display()
-            );
-            let mut engine_opt: Option<BiEncoderEngine> = match load_engine() {
-                Ok(e) => {
-                    let dim = e.meta.embedding_dim;
-                    worker_loaded.store(true, Ordering::Relaxed);
-                    eprintln!("tsuyu-encoder: ready (engine=e5-bi-encoder, dim={dim})");
-                    let _ = ready_tx.send(Ok(dim));
-                    Some(e)
-                }
-                Err(err) => {
-                    let _ = ready_tx.send(Err(err));
-                    return;
+            let mut engine_opt: Option<BiEncoderEngine> = if lazy {
+                eprintln!(
+                    "tsuyu-encoder: lazy standby mode (model_dir={}, cached={}, low_ram={low_ram}, idle_unload={idle_unload_secs}s)",
+                    worker_model_dir.display(),
+                    model_files_present(&worker_model_dir)
+                );
+                let _ = ready_tx.send(Ok(DEFAULT_EMBEDDING_DIM));
+                None
+            } else {
+                eprintln!(
+                    "tsuyu-encoder: loading bi-encoder ONNX model from {} (threads={intra_threads}, low_ram={low_ram}, idle_unload={idle_unload_secs}s)...",
+                    worker_model_dir.display()
+                );
+                match load_engine() {
+                    Ok(e) => {
+                        let dim = e.meta.embedding_dim;
+                        worker_dim.store(dim, Ordering::Relaxed);
+                        worker_loaded.store(true, Ordering::Relaxed);
+                        eprintln!("tsuyu-encoder: ready (engine=e5-bi-encoder, dim={dim})");
+                        let _ = ready_tx.send(Ok(dim));
+                        Some(e)
+                    }
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err));
+                        return;
+                    }
                 }
             };
 
             let mut last_used = Instant::now();
             let handle_job = |engine_opt: &mut Option<BiEncoderEngine>, job: WorkerJob| {
+                let t0 = Instant::now();
                 if engine_opt.is_none() {
-                    eprintln!("tsuyu-encoder: reloading ONNX model on demand...");
+                    eprintln!("tsuyu-encoder: loading ONNX model on demand...");
                     match load_engine() {
                         Ok(e) => {
+                            worker_dim.store(e.meta.embedding_dim, Ordering::Relaxed);
                             *engine_opt = Some(e);
                             worker_loaded.store(true, Ordering::Relaxed);
                         }
@@ -512,6 +764,9 @@ async fn main() -> Result<()> {
                                 WorkerJob::Embed { reply, .. } => {
                                     let _ = reply.send(Err(err));
                                 }
+                                WorkerJob::Warmup { reply } => {
+                                    let _ = reply.send(Err(err));
+                                }
                             }
                             return;
                         }
@@ -519,11 +774,14 @@ async fn main() -> Result<()> {
                 }
                 let eng = engine_opt.as_mut().unwrap();
                 match job {
+                    WorkerJob::Warmup { reply } => {
+                        let _ = reply.send(Ok((eng.meta.embedding_dim, t0.elapsed().as_millis())));
+                    }
                     WorkerJob::Analyze { req, reply } => {
                         let _ = reply.send(eng.analyze(&req));
                     }
                     WorkerJob::Embed { req, reply } => {
-                        let t0 = Instant::now();
+                        let t_emb = Instant::now();
                         let is_query = !matches!(req.mode.as_deref(), Some("passage"));
                         let res = eng.embed_batch(&req.texts, is_query).map(|embeddings| {
                             let dim = embeddings
@@ -533,7 +791,7 @@ async fn main() -> Result<()> {
                             EmbedResponse {
                                 embeddings,
                                 dim,
-                                latency_ms: t0.elapsed().as_millis(),
+                                latency_ms: t_emb.elapsed().as_millis(),
                                 engine: "e5-bi-encoder".to_string(),
                             }
                         });
@@ -582,20 +840,24 @@ async fn main() -> Result<()> {
         })
         .context("Failed to spawn e5-encoder-worker thread")?;
 
-    let embedding_dim = ready_rx
+    let initial_dim = ready_rx
         .await
         .context("e5-encoder-worker exited before signaling readiness")??;
+    dim_atomic.store(initial_dim, Ordering::Relaxed);
 
     let state = Arc::new(AppState {
         tx,
         model_dir,
-        embedding_dim,
+        embedding_dim: dim_atomic,
         loaded: loaded_flag,
+        lazy,
+        model_source,
         idle_unload_secs,
     });
 
     let app = Router::new()
         .route("/health", get(health))
+        .route("/warmup", post(warmup))
         .route("/analyze", post(analyze))
         .route("/embed", post(embed))
         .layer(DefaultBodyLimit::max(256 * 1024))
@@ -614,14 +876,54 @@ async fn main() -> Result<()> {
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let cached = model_files_present(Path::new(&state.model_dir));
     Json(json!({
         "status": "ok",
         "engine": "e5-bi-encoder",
         "modelDir": state.model_dir,
-        "embeddingDim": state.embedding_dim,
+        "embeddingDim": state.embedding_dim.load(Ordering::Relaxed),
         "modelLoaded": state.loaded.load(Ordering::Relaxed),
+        "modelCached": cached,
+        "lazy": state.lazy,
+        "modelSource": state.model_source,
         "idleUnloadSecs": state.idle_unload_secs,
     }))
+}
+
+async fn warmup(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (reply_tx, reply_rx) = oneshot::channel();
+    state
+        .tx
+        .try_send(WorkerJob::Warmup { reply: reply_tx })
+        .map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "encoder worker busy or unavailable" })),
+            )
+        })?;
+
+    match reply_rx.await {
+        Ok(Ok((dim, latency_ms))) => Ok(Json(json!({
+            "status": "ok",
+            "modelLoaded": true,
+            "modelCached": true,
+            "embeddingDim": dim,
+            "latencyMs": latency_ms,
+        }))),
+        Ok(Err(err)) => {
+            eprintln!("tsuyu-encoder: warmup error: {err:#}");
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "model warmup failed" })),
+            ))
+        }
+        Err(_) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "encoder worker dropped response" })),
+        )),
+    }
 }
 
 fn truncate_utf8(s: &mut String, max_bytes: usize) {

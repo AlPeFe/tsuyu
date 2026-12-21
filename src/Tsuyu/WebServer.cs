@@ -361,6 +361,9 @@ public static class WebServer
 
             string clientId;
             lock (settingsGate) clientId = runtimeSettings.GitHubClientId;
+            var encoderAvailable = !string.IsNullOrEmpty(AgentEngine.ResolveEncoderUrl(null));
+            var cfgObj = cachedState?["config"] as JsonObject;
+            var encoderEnabled = encoderAvailable && (cfgObj is null || AgentEngine.IsEncoderEnabled(cfgObj));
             return Results.Ok(new
             {
                 ok = true,
@@ -371,8 +374,10 @@ public static class WebServer
                 repo = repoName,
                 authRequired,
                 githubDeviceFlowConfigured = !string.IsNullOrWhiteSpace(clientId),
-                encoderConfigured = !string.IsNullOrEmpty(AgentEngine.ResolveEncoderUrl(null)),
-                semanticSearchEnabled = !string.IsNullOrEmpty(AgentEngine.ResolveEncoderUrl(null)),
+                encoderAvailable,
+                encoderConfigured = encoderAvailable,
+                encoderEnabled,
+                semanticSearchEnabled = encoderEnabled,
                 semanticIndexedCount = semanticIndex.Count,
                 pendingJobs = Volatile.Read(ref pendingJobs),
             });
@@ -447,9 +452,32 @@ public static class WebServer
                 repo = repoName,
                 localVaultPath = localPath,
                 githubDeviceFlowConfigured = !string.IsNullOrWhiteSpace(clientId),
+                encoderAvailable = !string.IsNullOrEmpty(AgentEngine.ResolveEncoderUrl(null)),
                 authRequired = !string.IsNullOrWhiteSpace(GetActiveApiKey()),
             });
         });
+
+        async Task ApplyWizardEncoderChoiceAsync(IVaultStore targetStore, JsonObject reqBody, CancellationToken ct)
+        {
+            if (reqBody["enableEncoder"] is not JsonValue ev || !ev.TryGetValue<bool>(out var enableEncoder))
+                return;
+            var currentCfg = await targetStore.GetConfigAsync(ct);
+            Models.SetNested(currentCfg, "agent.enabled", JsonValue.Create(true));
+            Models.SetNested(currentCfg, "agent.mode", JsonValue.Create(enableEncoder ? "encoder" : "heuristic"));
+            await targetStore.SaveConfigAsync(currentCfg, $"chore(setup): {(enableEncoder ? "enable" : "disable")} CPU semantic encoder", ct);
+
+            if (enableEncoder)
+            {
+                var encUrl = AgentEngine.ResolveEncoderUrl(currentCfg);
+                if (!string.IsNullOrEmpty(encUrl))
+                {
+                    EnqueueBackground("preparando modelo CPU…", async () =>
+                    {
+                        await AgentEngine.WarmupEncoderAsync(encUrl, CancellationToken.None);
+                    });
+                }
+            }
+        }
 
         app.MapPost("/api/setup/local", async (HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
         {
@@ -470,6 +498,7 @@ public static class WebServer
 
             using var localStore = new LocalVaultStore(targetPath);
             var init = await localStore.InitVaultAsync(createIfMissing: true, ct);
+            await ApplyWizardEncoderChoiceAsync(localStore, body, ct);
 
             lock (settingsGate)
             {
@@ -628,6 +657,7 @@ public static class WebServer
 
             using var ghStore = new GitHubVaultStore(parts[0], parts[1], sess.Token, branch, apiBase, requirePrivate: true);
             var init = await ghStore.InitVaultAsync(createIfMissing: createIfMissing, ct);
+            await ApplyWizardEncoderChoiceAsync(ghStore, body, ct);
 
             pendingGhSessions.TryRemove(sessionId, out _);
 
@@ -1703,11 +1733,30 @@ public static class WebServer
             await vaultLock.WaitAsync(ct);
             try
             {
+                var prevCfg = cachedState?["config"] as JsonObject;
+                var wasEncoderEnabled = prevCfg is not null && AgentEngine.IsEncoderEnabled(prevCfg);
                 var merged = Models.DeepMerge(Models.DefaultConfig(), cfg);
+                var nowEncoderEnabled = AgentEngine.IsEncoderEnabled(merged);
                 if (cachedState is not null)
                 {
                     cachedState["config"] = merged.DeepClone();
                     cachedStateAt = DateTimeOffset.UtcNow;
+                }
+                if (!wasEncoderEnabled && nowEncoderEnabled)
+                {
+                    var encUrl = AgentEngine.ResolveEncoderUrl(merged);
+                    if (!string.IsNullOrEmpty(encUrl))
+                    {
+                        EnqueueBackground("preparando modelo CPU…", async () =>
+                        {
+                            if (await AgentEngine.WarmupEncoderAsync(encUrl, CancellationToken.None))
+                            {
+                                using var idxStore = OpenStore();
+                                var active = (await idxStore.GetIndexAsync(CancellationToken.None)).Where(i => !i.Trashed).ToList();
+                                await semanticIndex.IndexMissingAsync(encUrl, active, maxToEmbed: Math.Min(active.Count, 500), CancellationToken.None);
+                            }
+                        });
+                    }
                 }
                 if (runAsync)
                 {
@@ -2022,7 +2071,7 @@ public static class WebServer
             var active = index.Where(i => !i.Trashed).ToList();
 
             IReadOnlyDictionary<string, float>? semScores = null;
-            var encoderUrl = AgentEngine.ResolveEncoderUrl(cfg);
+            var encoderUrl = AgentEngine.IsEncoderEnabled(cfg) ? AgentEngine.ResolveEncoderUrl(cfg) : null;
             if (!string.IsNullOrEmpty(encoderUrl))
             {
                 await semanticIndex.IndexMissingAsync(encoderUrl, active, maxToEmbed: 32, ct);
@@ -2047,12 +2096,26 @@ public static class WebServer
             var cfg = await store.GetConfigAsync(ct);
             var encoderUrl = AgentEngine.ResolveEncoderUrl(cfg);
             if (string.IsNullOrEmpty(encoderUrl))
-                throw new TsuyuException("El encoder semántico no está configurado (TSUYU_ENCODER_URL).");
+                throw new TsuyuException("El encoder semántico no está disponible en este servidor (TSUYU_ENCODER_URL).");
+            if (!AgentEngine.IsEncoderEnabled(cfg))
+                throw new TsuyuException("El encoder semántico está desactivado en Configuración.");
 
+            await AgentEngine.WarmupEncoderAsync(encoderUrl, ct);
             var active = (await store.GetIndexAsync(ct)).Where(i => !i.Trashed).ToList();
             semanticIndex.PruneDeleted(active.Select(a => a.Id).ToHashSet(StringComparer.Ordinal));
             var newlyIndexed = await semanticIndex.IndexMissingAsync(encoderUrl, active, maxToEmbed: Math.Min(active.Count, 2000), ct);
             return Results.Ok(new { ok = true, newlyIndexed, totalIndexed = semanticIndex.Count, totalActive = active.Count });
+        }));
+
+        app.MapPost("/api/encoder/warmup", async (CancellationToken ct) => await HandleApiAsync(async () =>
+        {
+            var encoderUrl = AgentEngine.ResolveEncoderUrl(null);
+            if (string.IsNullOrEmpty(encoderUrl))
+                throw new TsuyuException("El encoder semántico no está disponible en este servidor (TSUYU_ENCODER_URL).");
+            var ok = await AgentEngine.WarmupEncoderAsync(encoderUrl, ct);
+            if (!ok)
+                throw new TsuyuException("No se pudo iniciar o descargar el modelo en tsuyu-encoder.");
+            return Results.Ok(new { ok = true, warmedUp = true });
         }));
 
         app.MapPost("/api/agent/ask", async (HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>

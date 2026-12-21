@@ -17,10 +17,9 @@ services:
       TSUYU_API_KEY: "${TSUYU_API_KEY:-}"
       TSUYU_AUTO_INIT: "${TSUYU_AUTO_INIT:-true}"
       TSUYU_CORS_ORIGINS: "${TSUYU_CORS_ORIGINS:-}"
-      TSUYU_ENCODER_URL: "${TSUYU_ENCODER_URL:-}"
+      TSUYU_ENCODER_URL: "${TSUYU_ENCODER_URL:-http://tsuyu-encoder:8081}"
 
   tsuyu-encoder:
-    profiles: ["encoder"]
     build: ./encoder
     container_name: tsuyu-encoder
     restart: unless-stopped
@@ -31,7 +30,9 @@ services:
       TSUYU_ENCODER_HOST: "0.0.0.0"
       TSUYU_ENCODER_PORT: "8081"
       TSUYU_ENCODER_MODEL_DIR: "/models/e5-small"
+      TSUYU_ENCODER_MODEL_BASE_URL: "${TSUYU_ENCODER_MODEL_BASE_URL:-https://github.com/AlPeFe/tsuyu/releases/download/model-e5-small-v1}"
       TSUYU_ENCODER_HUB_REPO: "${TSUYU_ENCODER_HUB_REPO:-}"
+      TSUYU_ENCODER_LAZY: "${TSUYU_ENCODER_LAZY:-true}"
       TSUYU_ENCODER_THREADS: "${TSUYU_ENCODER_THREADS:-4}"
       TSUYU_ENCODER_LOW_RAM: "${TSUYU_ENCODER_LOW_RAM:-true}"
       TSUYU_ENCODER_IDLE_SECS: "${TSUYU_ENCODER_IDLE_SECS:-300}"
