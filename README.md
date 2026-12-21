@@ -12,7 +12,7 @@ No external database · Local disk or private GitHub repository · Zero-dependen
   <img src="https://img.shields.io/badge/.NET-10_%C2%B7_0_NuGets-2aa36b?style=flat-square" alt=".NET 10 Zero NuGets" />
   <img src="https://img.shields.io/badge/classifier-Rust_%2B_ONNX_(CPU)-d85c3f?style=flat-square" alt="Rust + ONNX CPU" />
   <img src="https://img.shields.io/badge/docker-compose_ready-1c1e1a?style=flat-square" alt="Docker Compose" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6c7066?style=flat-square" alt="MIT License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-6c7066?style=flat-square" alt="MITNC-1.0 License" /></a>
 </p>
 
 <p>
@@ -238,4 +238,4 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md) before
 - **Vault Schema**: [`core/schema.md`](core/schema.md)
 - **CPU Encoder (Rust + ONNX)**: [`encoder/README.md`](encoder/README.md)
 - **Visual System**: `ARC` (`Systems & Archives`) · [`AlPeFe/brand`](https://github.com/AlPeFe/brand)
-- **License**: [MIT](LICENSE) © 2026 AlPeFe
+- **License**: [MITNC-1.0](LICENSE) © 2026 AlPeFe
