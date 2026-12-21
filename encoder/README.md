@@ -9,8 +9,8 @@ Microservicio nativo en **Rust** (`ort` + `tokenizers`) sin Python, sin GPU y si
 
 1. **Descarga automática desde GitHub Releases (por defecto):**  
    Si `/models/e5-small` está vacío, descarga `model.onnx`, `tokenizer.json` y `config.json` desde `TSUYU_ENCODER_MODEL_BASE_URL` (por defecto `https://github.com/AlPeFe/tsuyu/releases/download/model-e5-small-v1`) verificando los hashes **SHA-256** fijados antes de cargar el modelo.
-2. **Hugging Face (opcional):**  
-   Define `TSUYU_ENCODER_HUB_REPO=usuario/repo` para descargar desde Hugging Face Hub en lugar de GitHub Releases.
+2. **Hugging Face (mirror oficial):**  
+   Publicado en [`polaper/tsuyu-e5-small-es-en-zh-ja-int8`](https://huggingface.co/polaper/tsuyu-e5-small-es-en-zh-ja-int8). Define `TSUYU_ENCODER_HUB_REPO=polaper/tsuyu-e5-small-es-en-zh-ja-int8` para descargar desde Hugging Face Hub en lugar de GitHub Releases.
 3. **Generación local (~15 s en CPU):**
    ```bash
    uv run --python 3.12 --extra-index-url https://download.pytorch.org/whl/cpu \
