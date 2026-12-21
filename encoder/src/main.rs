@@ -15,11 +15,11 @@ use ort::value::Tensor;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokenizers::Tokenizer;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 use tsuyu_encoder::{
     AnalyzeRequest, AnalyzeResponse, CONTENT_KIND_PROTOTYPES, DEFAULT_EMBEDDING_DIM, EmbedRequest,
-    EmbedResponse, dot_product, format_collection_passage, pick_collection, pick_content_kind,
-    pick_existing_tags,
+    EmbedResponse, ScoringThresholds, dot_product, format_collection_passage,
+    pick_collection_with_thresholds, pick_content_kind, pick_existing_tags,
 };
 
 #[cfg(target_env = "gnu")]
@@ -45,6 +45,31 @@ struct ModelMeta {
     passage_prefix: String,
     #[serde(default = "default_max_len")]
     max_length: usize,
+    #[serde(default)]
+    min_collection_sim: Option<f32>,
+    #[serde(default)]
+    min_collection_margin: Option<f32>,
+    #[serde(default)]
+    min_collection_median_lift: Option<f32>,
+    #[serde(default)]
+    min_kind_sim: Option<f32>,
+    #[serde(default)]
+    min_tag_sim: Option<f32>,
+}
+
+impl ModelMeta {
+    fn thresholds(&self) -> ScoringThresholds {
+        let d = ScoringThresholds::default();
+        ScoringThresholds {
+            min_collection_sim: self.min_collection_sim.unwrap_or(d.min_collection_sim),
+            min_collection_margin: self.min_collection_margin.unwrap_or(d.min_collection_margin),
+            min_collection_median_lift: self
+                .min_collection_median_lift
+                .unwrap_or(d.min_collection_median_lift),
+            min_kind_sim: self.min_kind_sim.unwrap_or(d.min_kind_sim),
+            min_tag_sim: self.min_tag_sim.unwrap_or(d.min_tag_sim),
+        }
+    }
 }
 
 fn default_dim() -> usize {
@@ -67,6 +92,11 @@ impl Default for ModelMeta {
             query_prefix: default_query_prefix(),
             passage_prefix: default_passage_prefix(),
             max_length: default_max_len(),
+            min_collection_sim: None,
+            min_collection_margin: None,
+            min_collection_median_lift: None,
+            min_kind_sim: None,
+            min_tag_sim: None,
         }
     }
 }
@@ -81,8 +111,28 @@ struct BiEncoderEngine {
     kind_vecs: Vec<(&'static str, Vec<f32>)>,
 }
 
+fn is_valid_hub_repo(repo: &str) -> bool {
+    let mut parts = repo.split('/');
+    let Some(owner) = parts.next() else { return false };
+    let Some(name) = parts.next() else { return false };
+    if parts.next().is_some() || owner.is_empty() || name.is_empty() || owner == "." || owner == ".." || name == "." || name == ".." {
+        return false;
+    }
+    let valid_part = |s: &str| {
+        s.len() <= 96
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    valid_part(owner) && valid_part(name)
+}
+
 impl BiEncoderEngine {
-    fn load(model_dir: &Path, intra_threads: usize, hub_repo: Option<&str>) -> Result<Self> {
+    fn load(
+        model_dir: &Path,
+        intra_threads: usize,
+        hub_repo: Option<&str>,
+        low_ram: bool,
+    ) -> Result<Self> {
         let mut model_path = model_dir.join("model.onnx");
         let mut tok_path = model_dir.join("tokenizer.json");
         let mut cfg_path = model_dir.join("config.json");
@@ -90,6 +140,9 @@ impl BiEncoderEngine {
         if (!model_path.exists() || !tok_path.exists())
             && let Some(repo_id) = hub_repo
         {
+            if !is_valid_hub_repo(repo_id) {
+                return Err(anyhow!("Invalid TSUYU_ENCODER_HUB_REPO format (expected owner/repo)"));
+            }
             eprintln!("tsuyu-encoder: downloading ONNX model from Hugging Face repo {repo_id}...");
             let api = hf_hub::api::sync::Api::new().context("Failed to init hf-hub client")?;
             let repo = api.model(repo_id.to_string());
@@ -130,14 +183,26 @@ impl BiEncoderEngine {
             .map_err(|e| anyhow!("Failed to load tokenizer {}: {e}", tok_path.display()))?;
         let pad_token_id = tokenizer.token_to_id("<pad>").unwrap_or(1) as i64;
 
-        let session = Session::builder()
+        let mut builder = Session::builder()
             .map_err(|e| anyhow!("ort builder failed: {e}"))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| anyhow!("ort opt level failed: {e}"))?
             .with_intra_threads(intra_threads)
             .map_err(|e| anyhow!("ort intra threads failed: {e}"))?
             .with_inter_threads(1)
-            .map_err(|e| anyhow!("ort inter threads failed: {e}"))?
+            .map_err(|e| anyhow!("ort inter threads failed: {e}"))?;
+
+        if low_ram {
+            builder = builder
+                .with_memory_pattern(false)
+                .map_err(|e| anyhow!("ort memory pattern failed: {e}"))?
+                .with_execution_providers([ort::ep::CPU::default()
+                    .with_arena_allocator(false)
+                    .build()])
+                .map_err(|e| anyhow!("ort cpu ep failed: {e}"))?;
+        }
+
+        let session = builder
             .commit_from_file(&model_path)
             .map_err(|e| anyhow!("Failed to load ONNX session from {}: {e}", model_path.display()))?;
 
@@ -161,6 +226,11 @@ impl BiEncoderEngine {
             .zip(proto_embs)
             .map(|((k, _), v)| (*k, v))
             .collect();
+
+        if low_ram {
+            // Reclaim temporary protobuf / graph-optimization heap immediately after session load
+            release_unused_heap();
+        }
 
         Ok(engine)
     }
@@ -282,6 +352,7 @@ impl BiEncoderEngine {
             .filter(|c| !c.id.eq_ignore_ascii_case("unsorted"))
             .collect();
 
+        let thresholds = self.meta.thresholds();
         let (collection_id, collection_score) = if candidate_cols.is_empty() {
             ("unsorted".to_string(), 0.0)
         } else {
@@ -295,7 +366,7 @@ impl BiEncoderEngine {
                 .zip(col_vecs.iter())
                 .map(|(c, v)| (c.id.clone(), dot_product(&query_vec, v)))
                 .collect();
-            pick_collection(&scored, req.collection_threshold)
+            pick_collection_with_thresholds(&scored, thresholds, req.collection_threshold)
         };
 
         // 2. Score content kinds (cached prototypes, < 0.01 ms)
@@ -304,7 +375,7 @@ impl BiEncoderEngine {
             .iter()
             .map(|(k, v)| (*k, dot_product(&query_vec, v)))
             .collect();
-        let content_kind = pick_content_kind(&kind_scores);
+        let content_kind = pick_content_kind(&kind_scores, thresholds.min_kind_sim);
 
         // 3. Optionally suggest matching existing tags (cached)
         let max_tags = req.max_tags.unwrap_or(5).min(12);
@@ -316,13 +387,18 @@ impl BiEncoderEngine {
                 .zip(tag_vecs.iter())
                 .map(|(t, v)| (t.clone(), dot_product(&query_vec, v)))
                 .collect();
-            pick_existing_tags(&tag_scores, max_tags)
+            pick_existing_tags(&tag_scores, max_tags, thresholds.min_tag_sim)
         } else {
             Vec::new()
         };
 
         let embedding = if req.include_embedding.unwrap_or(true) {
-            Some(self.embed_batch(&[req.text.clone()], false)?.pop().unwrap_or(query_vec))
+            if self.meta.query_prefix == self.meta.passage_prefix {
+                // Symmetric models (e.g. Granite) share the exact same vector for query & passage!
+                Some(query_vec)
+            } else {
+                Some(self.embed_batch(&[req.text.clone()], false)?.pop().unwrap_or(query_vec))
+            }
         } else {
             None
         };
@@ -353,7 +429,7 @@ enum WorkerJob {
 }
 
 struct AppState {
-    tx: mpsc::Sender<WorkerJob>,
+    tx: std::sync::mpsc::SyncSender<WorkerJob>,
     model_dir: String,
     embedding_dim: usize,
     loaded: Arc<AtomicBool>,
@@ -373,18 +449,22 @@ async fn main() -> Result<()> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(4);
-    // Bi-encoder is only ~60-80 MB RAM, so default 0 keeps responses instant (~30 ms).
-    // Set > 0 (e.g. 600) to auto-unload after inactivity on ultra-low-RAM hosts.
+    // Default 300s auto-unloads ONNX sessions after 5 min idle (~15-20 MiB RAM on N100)
+    // and reloads cleanly on demand in ~105-200 ms. Set 0 to keep always resident.
     let idle_unload_secs: u64 = std::env::var("TSUYU_ENCODER_IDLE_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+        .unwrap_or(300);
+    let low_ram: bool = std::env::var("TSUYU_ENCODER_LOW_RAM")
+        .ok()
+        .map(|s| !matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
+        .unwrap_or(true);
     let hub_repo: Option<String> = std::env::var("TSUYU_ENCODER_HUB_REPO")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let (tx, mut rx) = mpsc::channel::<WorkerJob>(128);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<WorkerJob>(128);
     let (ready_tx, ready_rx) = oneshot::channel::<Result<usize>>();
     let worker_model_dir = PathBuf::from(&model_dir);
     let loaded_flag = Arc::new(AtomicBool::new(false));
@@ -394,11 +474,11 @@ async fn main() -> Result<()> {
         .name("e5-encoder-worker".to_string())
         .spawn(move || {
             let load_engine = || {
-                BiEncoderEngine::load(&worker_model_dir, intra_threads, hub_repo.as_deref())
+                BiEncoderEngine::load(&worker_model_dir, intra_threads, hub_repo.as_deref(), low_ram)
             };
 
             eprintln!(
-                "tsuyu-encoder: loading bi-encoder ONNX model from {} (threads={intra_threads}, idle_unload={idle_unload_secs}s)...",
+                "tsuyu-encoder: loading bi-encoder ONNX model from {} (threads={intra_threads}, low_ram={low_ram}, idle_unload={idle_unload_secs}s)...",
                 worker_model_dir.display()
             );
             let mut engine_opt: Option<BiEncoderEngine> = match load_engine() {
@@ -463,43 +543,38 @@ async fn main() -> Result<()> {
             };
 
             loop {
-                if idle_unload_secs == 0 {
-                    match rx.blocking_recv() {
-                        Some(job) => {
-                            handle_job(&mut engine_opt, job);
-                            last_used = Instant::now();
-                        }
-                        None => break,
+                let next_job = if idle_unload_secs == 0 || engine_opt.is_none() {
+                    match rx.recv() {
+                        Ok(job) => Some(job),
+                        Err(_) => break,
                     }
                 } else {
-                    match rx.try_recv() {
-                        Ok(job) => {
-                            handle_job(&mut engine_opt, job);
-                            last_used = Instant::now();
+                    let idle_limit = Duration::from_secs(idle_unload_secs);
+                    let remaining = idle_limit.saturating_sub(last_used.elapsed());
+                    if remaining.is_zero() {
+                        None
+                    } else {
+                        match rx.recv_timeout(remaining) {
+                            Ok(job) => Some(job),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                         }
-                        Err(mpsc::error::TryRecvError::Disconnected) => break,
-                        Err(mpsc::error::TryRecvError::Empty) => {
-                            if engine_opt.is_some()
-                                && last_used.elapsed() >= Duration::from_secs(idle_unload_secs)
-                            {
-                                eprintln!(
-                                    "tsuyu-encoder: idle for {idle_unload_secs}s — unloading ONNX model"
-                                );
-                                engine_opt = None;
-                                worker_loaded.store(false, Ordering::Relaxed);
-                                release_unused_heap();
-                            }
-                            if engine_opt.is_none() {
-                                match rx.blocking_recv() {
-                                    Some(job) => {
-                                        handle_job(&mut engine_opt, job);
-                                        last_used = Instant::now();
-                                    }
-                                    None => break,
-                                }
-                            } else {
-                                std::thread::sleep(Duration::from_millis(500));
-                            }
+                    }
+                };
+
+                match next_job {
+                    Some(job) => {
+                        handle_job(&mut engine_opt, job);
+                        last_used = Instant::now();
+                    }
+                    None => {
+                        if engine_opt.is_some() {
+                            eprintln!(
+                                "tsuyu-encoder: idle for {idle_unload_secs}s — unloading ONNX model"
+                            );
+                            engine_opt = None;
+                            worker_loaded.store(false, Ordering::Relaxed);
+                            release_unused_heap();
                         }
                     }
                 }
@@ -580,24 +655,26 @@ async fn analyze(
     let (reply_tx, reply_rx) = oneshot::channel();
     state
         .tx
-        .send(WorkerJob::Analyze {
+        .try_send(WorkerJob::Analyze {
             req,
             reply: reply_tx,
         })
-        .await
         .map_err(|_| {
             (
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "error": "encoder worker unavailable" })),
+                Json(json!({ "error": "encoder worker busy or unavailable" })),
             )
         })?;
 
     match reply_rx.await {
         Ok(Ok(resp)) => Ok(Json(resp)),
-        Ok(Err(err)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("inference failed: {err:#}") })),
-        )),
+        Ok(Err(err)) => {
+            eprintln!("tsuyu-encoder: analyze error: {err:#}");
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "inference failed" })),
+            ))
+        }
         Err(_) => Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "encoder worker dropped response" })),
@@ -625,24 +702,26 @@ async fn embed(
     let (reply_tx, reply_rx) = oneshot::channel();
     state
         .tx
-        .send(WorkerJob::Embed {
+        .try_send(WorkerJob::Embed {
             req,
             reply: reply_tx,
         })
-        .await
         .map_err(|_| {
             (
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "error": "encoder worker unavailable" })),
+                Json(json!({ "error": "encoder worker busy or unavailable" })),
             )
         })?;
 
     match reply_rx.await {
         Ok(Ok(resp)) => Ok(Json(resp)),
-        Ok(Err(err)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("embed failed: {err:#}") })),
-        )),
+        Ok(Err(err)) => {
+            eprintln!("tsuyu-encoder: embed error: {err:#}");
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "embed failed" })),
+            ))
+        }
         Err(_) => Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "encoder worker dropped response" })),

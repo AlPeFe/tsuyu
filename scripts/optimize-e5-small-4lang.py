@@ -343,9 +343,11 @@ tags:
   - cpu
 ---
 
-# multilingual-e5-small (ES + EN + ZH + JA · INT8 ONNX)
+# tsuyu-e5-small-es-en-zh-ja-int8
 
-Compact CPU-optimized **Spanish + English + Chinese + Japanese** ONNX derivative of [`intfloat/multilingual-e5-small`](https://huggingface.co/intfloat/multilingual-e5-small) (MIT license), designed for instant zero-shot classification and semantic search on low-power servers (e.g. Intel N100, Raspberry Pi) with zero Python/GPU dependencies.
+Compact, CPU-optimized **Spanish + English + Chinese + Japanese** INT8 ONNX embedding model built for **[Tsuyu](https://github.com/AlPeFe/tsuyu)** (self-hosted personal archive with zero-GPU classification and hybrid semantic search).
+
+Derived from [`intfloat/multilingual-e5-small`](https://huggingface.co/intfloat/multilingual-e5-small) under the **MIT** license — no Ollama, no Python server, and no GPU required.
 
 ## Optimizations
 
