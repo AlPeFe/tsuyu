@@ -48,7 +48,7 @@ No external database · Local disk or private GitHub repository · Zero-dependen
 | **Instant responses** | Saving, editing, and moving items respond in milliseconds from RAM while metadata fetching, thumbnails, CPU classification, and persistence run in a background FIFO queue with live SSE updates. |
 | **Notes with pasted images** | Create standalone Markdown notes from the top bar and paste screenshots (`Ctrl+V`), drag-and-drop files, or attach photos (up to 8 MB). The first image automatically becomes the card cover. |
 | **Social capture &amp; mobile sharing** | Extracts title, author, and cover from YouTube, X/Twitter, TikTok, and Instagram. Share directly from Android via the native app (`ACTION_SEND`) or install as a PWA. |
-| **CPU-only classification** | Optional `tsuyu-encoder` sidecar (Rust + ONNX Runtime + GLiNER2) classifies items into your collections in ~20–40 ms on CPU — no GPU, no Python server, and no external LLM APIs. |
+| **CPU classification &amp; semantic search** | Optional `tsuyu-encoder` sidecar (Rust + ONNX Runtime + `tsuyu-e5-small` ES/EN/ZH/JA, **43 MB INT8**) classifies items into your collections in **~19 ms** and powers hybrid semantic search in **~6 ms** on CPU — no GPU, no Ollama, no Python server, and no external LLM APIs. |
 | **Web UI, Firefox, Android, CLI &amp; MCP** | Four views (`cards`, `list`, `headlines`, `moodboard`), light/dark theme (`Putty Stone` / `Anodized Charcoal`), Firefox MV3 extension, native Android app, CLI, and stdio MCP server. |
 
 ---
@@ -126,19 +126,28 @@ vault/
 
 ---
 
-## CPU Classification
+## CPU Classification &amp; Semantic Search
 
-Classification in Tsuyu runs **exclusively on CPU** — zero external LLM providers, zero token billing, and zero GPU requirements.
+Classification and semantic search in Tsuyu run **exclusively on CPU** — zero Ollama, zero external LLM providers, zero Python in production, and zero GPU requirements.
 
-By default, Tsuyu uses fast built-in heuristic rules. To enable semantic zero-shot classification into your own collections and structured fact extraction, start the optional `encoder` profile:
+By default, Tsuyu uses fast built-in heuristic rules. To enable multilingual zero-shot collection routing and hybrid semantic search (`ES + EN + ZH + JA`), start the optional `encoder` profile:
 
 ```bash
 TSUYU_ENCODER_URL=http://tsuyu-encoder:8081 \
 docker compose --profile encoder up -d --build
 ```
 
-- Native Rust service (`encoder/`) running ONNX Runtime (`gliner2-multi-v1`) on CPU (~20–40 ms/item).
-- Evaluates each collection independently using its name and optional description; leaves items in `All` when there is no confident match instead of forcing wrong categories.
+- **Native Rust sidecar (`encoder/`)** running ONNX Runtime (`ort` + `tokenizers`) with **`tsuyu-e5-small-es-en-zh-ja-int8`** — a vocabulary-pruned (`250k → 52.6k`), INT8-quantized derivative of `intfloat/multilingual-e5-small` (**43.1 MB**, MIT license), reproducible in ~15 seconds via [`scripts/optimize-e5-small-4lang.py`](scripts/optimize-e5-small-4lang.py).
+- **Hybrid semantic search**: embeddings are stored locally in `/data/semantic-index.json` (never bloating `index.json` or Git commits) and fused with literal substring/tag matching in `GET /api/search` (`≈ sem` matches in the search bar).
+- **Low-RAM &amp; idle auto-unload**: `TSUYU_ENCODER_LOW_RAM=true` trims temporary load buffers and `TSUYU_ENCODER_IDLE_SECS=300` unloads the model after 5 minutes of inactivity, dropping container RAM to **~15–20 MiB** and reloading on demand in **~105 ms** with zero warm latency overhead.
+
+### Intel N100 (6W CPU) Benchmarks
+
+| Engine / Model | Disk | `/analyze` (warm) | `/embed` | Active RAM (N100) | Idle RAM | 20-Query Semantic Search |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Previous `GLiNER2` (DeBERTa-v3 FP16) | `615 MB` | `~5,150 ms` | — | `1,460 MiB` | — | — |
+| `granite-embedding-107m` 6L INT8 | `32.7 MB` | `~6 ms` | `~3 ms` | `~80 MiB` | `~15 MiB` | `75%` Top-1 · `0.867` MRR |
+| **`tsuyu-e5-small` 12L INT8 (`ES/EN/ZH/JA`)** | **`43.1 MB`** | **`19.1 ms`** | **`5–7 ms`** | **`~90–109 MiB`** | **`~15–20 MiB`** | **`85%` Top-1 · `95%` Top-3 · `0.902` MRR** |
 
 ---
 
@@ -158,7 +167,7 @@ docker compose --profile encoder up -d --build
 tsuyu/
 ├── src/Tsuyu/            # Single .NET 10 binary (0 external NuGet packages): web, REST, SSE, CLI & MCP
 ├── web/                  # Vanilla HTML/CSS/JS frontend (zero bundlers) + PWA share_target
-├── encoder/              # Optional Rust + ONNX Runtime CPU contextual classifier (gliner2-rs)
+├── encoder/              # Optional Rust + ONNX Runtime CPU bi-encoder (classification + semantic search)
 ├── firefox-extension/    # Firefox Manifest V3 extension (popup, quick notes, context menu, sidebar)
 ├── android/              # Native Kotlin Android app (Share Sheet receiver + WebView client)
 ├── landing/              # Technical wiki & documentation deployed at https://tsuyuapp.alpefe.me
@@ -194,6 +203,8 @@ Core endpoints:
 | `POST /api/bookmarks` | Create/update link or note (`async: true` returns immediately) |
 | `GET /api/events` | Real-time SSE stream (`queue`, `state_updated`, `error`) |
 | `POST /api/attachments` | Upload pasted images or files (up to 8 MB) |
+| `GET /api/search` | Hybrid lexical + semantic search (`?q=...&limit=40`) |
+| `POST /api/search/reindex` | Rebuild local semantic embeddings for all active bookmarks |
 | `POST /api/bookmarks/import` | Auto-detect importer (Netscape HTML, Raindrop CSV, IG/TikTok/X, JSON, Markdown) |
 | `POST / DELETE /api/collections` | Create or remove collections |
 

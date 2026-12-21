@@ -1485,6 +1485,7 @@ public static class WebServer
                                 attachmentCache.TryRemove(att, out _);
                         }
                         UpdateCachedItems([], newHeadSha: null, removePermanentId: id);
+                        semanticIndex.Remove(id);
                     }
                     else if (cachedState?["items"] is JsonArray arr)
                     {
@@ -2007,6 +2008,7 @@ public static class WebServer
         app.MapGet("/api/search", async (string? q, int? limit, CancellationToken ct) => await HandleApiAsync(async () =>
         {
             var query = (q ?? "").Trim();
+            if (query.Length > 512) query = query[..512];
             var maxHits = Math.Clamp(limit ?? 40, 1, 100);
             if (string.IsNullOrEmpty(query))
                 return Results.Ok(new { query = "", semantic = false, matches = Array.Empty<object>() });
@@ -2049,7 +2051,7 @@ public static class WebServer
 
             var active = (await store.GetIndexAsync(ct)).Where(i => !i.Trashed).ToList();
             semanticIndex.PruneDeleted(active.Select(a => a.Id).ToHashSet(StringComparer.Ordinal));
-            var newlyIndexed = await semanticIndex.IndexMissingAsync(encoderUrl, active, maxToEmbed: active.Count, ct);
+            var newlyIndexed = await semanticIndex.IndexMissingAsync(encoderUrl, active, maxToEmbed: Math.Min(active.Count, 2000), ct);
             return Results.Ok(new { ok = true, newlyIndexed, totalIndexed = semanticIndex.Count, totalActive = active.Count });
         }));
 

@@ -89,10 +89,39 @@ pub fn format_collection_passage(col: &CollectionSpec) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ScoringThresholds {
+    pub min_collection_sim: f32,
+    pub min_collection_margin: f32,
+    pub min_collection_median_lift: f32,
+    pub min_kind_sim: f32,
+    pub min_tag_sim: f32,
+}
+
+impl Default for ScoringThresholds {
+    fn default() -> Self {
+        Self {
+            min_collection_sim: 0.785,
+            min_collection_margin: 0.018,
+            min_collection_median_lift: 0.025,
+            min_kind_sim: 0.77,
+            min_tag_sim: 0.825,
+        }
+    }
+}
+
 /// Selects the best collection using calibrated cosine similarity + relative separation
 /// against the rest of the collections so random/unrelated notes stay in `"unsorted"`.
 pub fn pick_collection(
     scored: &[(String, f32)],
+    min_sim_override: Option<f32>,
+) -> (String, f32) {
+    pick_collection_with_thresholds(scored, ScoringThresholds::default(), min_sim_override)
+}
+
+pub fn pick_collection_with_thresholds(
+    scored: &[(String, f32)],
+    th: ScoringThresholds,
     min_sim_override: Option<f32>,
 ) -> (String, f32) {
     if scored.is_empty() {
@@ -114,14 +143,13 @@ pub fn pick_collection(
     };
     let lift_over_median = top_sim - median_sim;
 
-    // multilingual-e5-small cosine sims sit in ~0.72..0.90:
-    // - Strong top-1 match: sim >= 0.785 AND either clear margin (>= 0.018) OR clear lift over median (>= 0.025)
-    // - Single collection case: sim >= 0.81
-    let min_sim = min_sim_override.unwrap_or(0.785);
+    let min_sim = min_sim_override.unwrap_or(th.min_collection_sim);
     let confident = if sorted.len() == 1 {
-        top_sim >= min_sim.max(0.81)
+        top_sim >= (min_sim + 0.025)
     } else {
-        top_sim >= min_sim && (margin >= 0.018 || (lift_over_median >= 0.025 && top_sim >= 0.79))
+        top_sim >= min_sim
+            && (margin >= th.min_collection_margin
+                || (lift_over_median >= th.min_collection_median_lift && top_sim >= min_sim))
     };
 
     if confident {
@@ -131,19 +159,20 @@ pub fn pick_collection(
     }
 }
 
-pub fn pick_content_kind(scored: &[(&str, f32)]) -> Option<String> {
+pub fn pick_content_kind(scored: &[(&str, f32)], min_sim: f32) -> Option<String> {
     let mut best: Option<(&str, f32)> = None;
     for &(kind, sim) in scored {
         if best.is_none_or(|(_, b)| sim > b) {
             best = Some((kind, sim));
         }
     }
-    best.and_then(|(k, s)| if s >= 0.77 { Some(k.to_string()) } else { None })
+    best.and_then(|(k, s)| if s >= min_sim { Some(k.to_string()) } else { None })
 }
 
 pub fn pick_existing_tags(
     scored: &[(String, f32)],
     max_tags: usize,
+    min_sim: f32,
 ) -> Vec<String> {
     if scored.is_empty() || max_tags == 0 {
         return Vec::new();
@@ -154,7 +183,7 @@ pub fn pick_existing_tags(
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for (tag, sim) in sorted {
-        if sim < 0.825 {
+        if sim < min_sim {
             break;
         }
         if let Some(norm) = normalize_tag(tag)

@@ -1561,6 +1561,8 @@ function closeMobileSidebar() {
 function switchView(viewId) {
   state.activeView = viewId;
   state.query = "";
+  state.semanticQuery = "";
+  state.semanticRanks = new Map();
   if ($("searchInput")) $("searchInput").value = "";
   closeMobileSidebar();
   if (state.selected && !filterItems().some((x) => x.id === state.selected.id)) {

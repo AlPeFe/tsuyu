@@ -60,7 +60,7 @@
         </a>
 
         <div class="toc-group-label">sistema</div>
-        <a class="toc-link" href="#clasificacion-onnx" data-kw="onnx encoder rust gliner2 cpu clasificar colecciones ia">
+        <a class="toc-link" href="#clasificacion-onnx" data-kw="onnx encoder rust e5-small semantica cpu clasificar colecciones busqueda">
           <span class="slot-num">06</span><span>Clasificación en CPU</span>
         </a>
         <a class="toc-link" href="#api-mcp" data-kw="api rest sse eventos mcp agentes endpoints">
@@ -325,12 +325,12 @@ docker compose up -d</code></pre>
 
       <!-- 06 -->
       <section id="clasificacion-onnx" class="wiki-sec">
-        <h2><span class="slot-num">06</span> Clasificación contextual en CPU</h2>
-        <p>Si arrancas con <code>--profile encoder</code>, el servicio <code>tsuyu-encoder</code> ejecuta <code>gliner2-rs</code> (Rust + ONNX Runtime) sobre CPU en red interna (puerto <code>8081</code>).</p>
+        <h2><span class="slot-num">06</span> Clasificación y búsqueda semántica en CPU</h2>
+        <p>Si arrancas con <code>--profile encoder</code>, el servicio <code>tsuyu-encoder</code> ejecuta un bi-encoder multilingüe en <strong>Rust + ONNX Runtime</strong> (<code>tsuyu-e5-small-es-en-zh-ja-int8</code>, <strong>43 MB</strong>) sobre CPU en red interna (puerto <code>8081</code>), sin Ollama ni GPU.</p>
         <ul class="wiki-list">
-          <li><strong>Sin GPU ni cuotas de API:</strong> funciona completamente en local; si no lo levantas, Tsuyu usa heurísticas locales ligeras sin fallar.</li>
-          <li><strong>Sigmoides independientes por colección:</strong> evalúa cada colección que hayas creado usando su nombre y descripción opcional; si un enlace no encaja claramente con ninguna, lo deja en <code>Todos</code> sin forzar categorías falsas.</li>
-          <li><strong>Extracción estructurada:</strong> detecta datos útiles según el tipo de contenido (plato, ingredientes, lugar, herramienta, fechas) y los muestra en el detalle.</li>
+          <li><strong>Ultra-rápido en hardware modesto:</strong> ~19 ms al clasificar un enlace y ~6 ms por búsqueda semántica en un Intel N100, con soporte para español, inglés, chino y japonés.</li>
+          <li><strong>Búsqueda híbrida real:</strong> combina coincidencia exacta con similitud semántica (<code>GET /api/search</code>) guardando los vectores en <code>/data/semantic-index.json</code> sin ensuciar el vault Git.</li>
+          <li><strong>Consumo mínimo en reposo:</strong> con <code>TSUYU_ENCODER_LOW_RAM=true</code> y <code>TSUYU_ENCODER_IDLE_SECS=300</code>, libera el modelo tras 5 min (~15–20 MiB RAM en reposo) y recarga bajo demanda en ~105 ms.</li>
         </ul>
       </section>
 
