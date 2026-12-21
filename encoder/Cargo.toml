@@ -1,17 +1,18 @@
 [package]
 name = "tsuyu-encoder"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
-description = "Native Rust ONNX contextual encoder sidecar (GLiNER2) for AlPeFe/tsuyu"
+description = "Native Rust ONNX multilingual bi-encoder (ES+EN+ZH+JA) for classification and semantic search in AlPeFe/tsuyu"
 
 [dependencies]
 anyhow = "1"
 axum = "0.8"
-gliner2-rs = { version = "0.9", default-features = false, features = ["hub"] }
-ort = { version = "=2.0.0-rc.13", default-features = false }
+hf-hub = { version = "0.5", default-features = false, features = ["ureq", "rustls-tls"] }
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 
 [profile.release]

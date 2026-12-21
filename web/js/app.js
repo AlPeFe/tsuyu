@@ -102,6 +102,7 @@ const state = {
   branch: "main",
   storageMode: "",
   githubDeviceFlowConfigured: false,
+  encoderConfigured: false,
   headSha: "",
   config: { ui: { theme: "light", viewMode: "list", sortBy: "created_desc" }, agent: { mode: "encoder" }, extension: {} },
   collections: [],
@@ -109,9 +110,13 @@ const state = {
   items: [],
   activeView: "all",
   query: "",
+  semanticQuery: "",
+  semanticRanks: new Map(),
   selected: null,
   selectedSnapshot: null,
 };
+let semanticSearchTimer = null;
+let semanticSearchSeq = 0;
 let modalLocked = false;
 let devicePollTimer = null;
 
@@ -290,6 +295,7 @@ async function syncState(forceRemote = false) {
       const health = await hResp.json();
       state.storageMode = health.storageMode || "";
       state.githubDeviceFlowConfigured = Boolean(health.githubDeviceFlowConfigured);
+      state.encoderConfigured = Boolean(health.encoderConfigured || health.semanticSearchEnabled);
       if (!health.configured) {
         setLed("ok");
         $("repoHeader").textContent = "pendiente de configurar";
@@ -326,6 +332,10 @@ function filterItems() {
     } else terms.push(low);
   }
 
+  const useSemantic = terms.length > 0
+    && state.semanticRanks.size > 0
+    && state.semanticQuery === (state.query || "").trim();
+
   const out = state.items.filter((i) => {
     if (state.activeView === "trash") { if (!i.trashed) return false; }
     else if (i.trashed) return false;
@@ -342,11 +352,22 @@ function filterItems() {
     if (flags.has("has:snapshot") && !i.hasSnapshot) return false;
 
     if (terms.length) {
-      const hay = `${i.title} ${i.url} ${i.domain} ${i.excerpt}`.toLowerCase();
-      if (!terms.every((t) => hay.includes(t))) return false;
+      const hay = `${i.title} ${i.url} ${i.domain} ${i.excerpt} ${(i.tags || []).join(" ")}`.toLowerCase();
+      const lexicalOk = terms.every((t) => hay.includes(t));
+      if (!lexicalOk && !(useSemantic && state.semanticRanks.has(i.id))) return false;
     }
     return true;
   });
+
+  if (useSemantic) {
+    out.sort((a, b) => {
+      const ra = state.semanticRanks.get(a.id)?.score ?? 0;
+      const rb = state.semanticRanks.get(b.id)?.score ?? 0;
+      if (rb !== ra) return rb - ra;
+      return (b.created || "").localeCompare(a.created || "");
+    });
+    return out;
+  }
 
   const sortBy = state.config.ui?.sortBy || "created_desc";
   const sorters = {
@@ -640,6 +661,7 @@ function renderGrid() {
           ${item.excerpt ? `<div class="bm-excerpt">${esc(item.excerpt)}</div>` : ""}
           <div class="bm-meta">
             ${col ? `<span class="pill pill-${esc(col.pill || "teal")}">${esc(col.icon || col.id)}</span>` : ""}
+            ${state.semanticQuery === (state.query || "").trim() && state.semanticRanks.get(item.id)?.lexicalScore === 0 ? `<span class="pill pill-amber" title="Coincidencia semántica">≈ sem</span>` : ""}
             ${item.domain ? `<span class="bm-domain">${esc(item.domain)}</span>` : ""}
             <span>${esc((item.created || "").slice(0, 10))}</span>
             ${safeHref(item.url) ? `<a href="${esc(safeHref(item.url))}" target="_blank" rel="noopener noreferrer" style="margin-left:auto" onclick="event.stopPropagation()">abrir ↗</a>` : ""}
@@ -1594,7 +1616,35 @@ function bindEvents() {
     closeMobileSidebar();
     renderAll();
   };
-  $("searchInput").oninput = (e) => { state.query = e.target.value; renderSidebar(); renderGrid(); };
+  $("searchInput").oninput = (e) => {
+    state.query = e.target.value;
+    const trimmed = state.query.trim();
+    clearTimeout(semanticSearchTimer);
+    if (!trimmed || trimmed.length < 3 || !state.encoderConfigured) {
+      state.semanticQuery = "";
+      state.semanticRanks = new Map();
+      renderSidebar();
+      renderGrid();
+      return;
+    }
+    renderSidebar();
+    renderGrid();
+    // Debounced hybrid semantic search (runs in ~35 ms on CPU without blocking typing)
+    const seq = ++semanticSearchSeq;
+    semanticSearchTimer = setTimeout(async () => {
+      try {
+        const res = await api(`/api/search?q=${encodeURIComponent(trimmed)}&limit=50`, { silent: true });
+        if (seq !== semanticSearchSeq || state.query.trim() !== trimmed) return;
+        const nextMap = new Map();
+        for (const m of (res.matches || [])) {
+          if (m && m.id) nextMap.set(m.id, m);
+        }
+        state.semanticQuery = trimmed;
+        state.semanticRanks = nextMap;
+        renderGrid();
+      } catch {}
+    }, 180);
+  };
   $("sortSelect").onchange = (e) => saveUiPref({ sortBy: e.target.value });
   $("viewSelect").onchange = (e) => saveUiPref({ viewMode: e.target.value });
   $("btnTheme").onclick = () => saveUiPref({ theme: state.config.ui?.theme === "dark" ? "light" : "dark" });
