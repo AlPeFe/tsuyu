@@ -114,6 +114,18 @@ internal sealed class MockGitHubServer : IAsyncDisposable
                 {
                     var fpath = string.Join("/", parts.Skip(4).Select(Uri.UnescapeDataString));
                     if (!CurrentFiles(full).TryGetValue(fpath, out var bsha)) { await WriteJsonAsync(ctx.Response, 404, new JsonObject { ["message"] = "Not Found" }); return; }
+                    var accept = req.Headers["Accept"] ?? "";
+                    if (accept.Contains("application/vnd.github.raw", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var rawBytes = _blobs[bsha];
+                        ctx.Response.StatusCode = 200;
+                        ctx.Response.ContentType = "application/vnd.github.raw";
+                        ctx.Response.Headers["ETag"] = $"\"{bsha}\"";
+                        ctx.Response.ContentLength64 = rawBytes.Length;
+                        await ctx.Response.OutputStream.WriteAsync(rawBytes);
+                        ctx.Response.Close();
+                        return;
+                    }
                     await WriteJsonAsync(ctx.Response, 200, new JsonObject
                     {
                         ["path"] = fpath,
@@ -160,8 +172,17 @@ internal sealed class MockGitHubServer : IAsyncDisposable
                     {
                         var entry = entryNode!.AsObject();
                         var p = entry["path"]!.GetValue<string>();
-                        var s = entry["sha"]?.GetValue<string>();
-                        if (s is null) next.Remove(p); else next[p] = s;
+                        if (entry["content"] is JsonValue cv && cv.TryGetValue<string>(out var inlineText))
+                        {
+                            var bsha = Sha($"inline:{_blobs.Count}:{p}:{inlineText}");
+                            _blobs[bsha] = Encoding.UTF8.GetBytes(inlineText);
+                            next[p] = bsha;
+                        }
+                        else
+                        {
+                            var s = entry["sha"]?.GetValue<string>();
+                            if (s is null) next.Remove(p); else next[p] = s;
+                        }
                     }
                     var tsha = Sha($"tree:{_trees.Count}:{string.Join(';', next.OrderBy(k => k.Key).Select(k => $"{k.Key}={k.Value}"))}");
                     _trees[tsha] = next;
@@ -426,5 +447,57 @@ public sealed class TsuyuTests
         // 4. Skill SKILL.md frontmatter
         var skill = File.ReadAllText(Path.Combine(root, "skill", "tsuyu", "SKILL.md"));
         Assert.StartsWith("---\nname: tsuyu\n", skill);
+    }
+
+    [Fact]
+    public async Task GitHubVaultStore_ReadsLargeRawAttachmentAndChecksHeadSha()
+    {
+        await using var gh = new MockGitHubServer();
+        gh.CreateRepo("tester", "raw-vault", isPrivate: true);
+        using var store = new GitHubVaultStore("tester", "raw-vault", "tok", apiBase: gh.BaseUrl);
+        await store.InitVaultAsync();
+
+        var head1 = await store.TryGetHeadShaAsync();
+        Assert.False(string.IsNullOrEmpty(head1));
+
+        // 1.5 MB binary attachment exceeds the legacy 1 MB JSON-base64 Contents API cap
+        var bigPayload = new byte[1_500_000];
+        Random.Shared.NextBytes(bigPayload);
+        await store.SaveAttachmentAsync("big-photo.jpg", bigPayload);
+
+        var head2 = await store.TryGetHeadShaAsync();
+        Assert.NotEqual(head1, head2);
+
+        var downloaded = await store.GetAttachmentAsync("big-photo.jpg");
+        Assert.NotNull(downloaded);
+        Assert.Equal(bigPayload.Length, downloaded!.Length);
+        Assert.Equal(bigPayload[0], downloaded[0]);
+        Assert.Equal(bigPayload[^1], downloaded[^1]);
+    }
+
+    [Fact]
+    public void ParseRaindropCsvWithCollections_CreatesNestedCollectionsAndHighlights()
+    {
+        var csv = """
+id,title,note,excerpt,url,folder,tags,created,cover,highlights,favorite
+1,"LiveKit",,"AI agents",https://livekit.com/,Unsorted,,2026-11-27T07:09:27.847Z,https://livekit.com/og.png,,false
+2,"Dribbble",,"Design",https://dribbble.com/search/app,Barra de marcadores / dev,,2022-08-27T10:44:19.000Z,,Highlight:Great design,true
+3,"Books Item",,"Book",https://example.com/book,Books,,2024-12-27T10:33:10.380Z,,,false
+""";
+        var (bms, cols) = Models.ParseRaindropCsvWithCollections(csv, []);
+        Assert.Equal(3, bms.Count);
+        Assert.Equal("unsorted", bms[0].CollectionId);
+        Assert.Equal("barra-de-marcadores-dev", bms[1].CollectionId);
+        Assert.True(bms[1].Favorite);
+        Assert.Single(bms[1].Highlights);
+        Assert.Equal("Great design", bms[1].Highlights[0].Text);
+        Assert.Equal("books", bms[2].CollectionId);
+
+        Assert.Equal(3, cols.Count);
+        var parent = cols.Single(c => c.Id == "barra-de-marcadores");
+        var child = cols.Single(c => c.Id == "barra-de-marcadores-dev");
+        Assert.Null(parent.ParentId);
+        Assert.Equal("barra-de-marcadores", child.ParentId);
+        Assert.Equal("dev", child.Title);
     }
 }

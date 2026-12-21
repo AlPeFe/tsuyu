@@ -666,7 +666,11 @@ public static class Models
         };
     }
 
-    public static List<Bookmark> ParseRaindropCsv(string csv)
+    public static List<Bookmark> ParseRaindropCsv(string csv) =>
+        ParseRaindropCsvWithCollections(csv, []).Bookmarks;
+
+    public static (List<Bookmark> Bookmarks, List<CollectionItem> Collections) ParseRaindropCsvWithCollections(
+        string csv, IReadOnlyList<CollectionItem> existingCollections)
     {
         var rows = new List<List<string>>();
         var row = new List<string>();
@@ -694,7 +698,52 @@ public static class Models
             else field.Append(c);
         }
         if (field.Length > 0 || row.Count > 0) { row.Add(field.ToString()); rows.Add(row); }
-        if (rows.Count < 2) return [];
+        var cols = existingCollections.ToList();
+        if (rows.Count < 2) return ([], cols);
+
+        var colById = cols.ToDictionary(c => c.Id, StringComparer.OrdinalIgnoreCase);
+        var pills = new[] { "teal", "sky", "violet", "amber", "coral", "lime" };
+        static string Slugify(string s) => Regex.Replace(s.Trim().ToLowerInvariant(), @"[^a-z0-9_-]+", "-").Trim('-');
+        static string MakeCode(string title)
+        {
+            var letters = Regex.Replace(title.Trim(), @"[^A-Za-z0-9]", "").ToUpperInvariant();
+            return letters.Length >= 3 ? letters[..3] : (letters.Length > 0 ? letters : "COL");
+        }
+
+        string EnsureFolderChain(string rawFolder)
+        {
+            var segments = rawFolder.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (segments.Length == 0) return "unsorted";
+            if (segments.Length == 1 && segments[0].Equals("unsorted", StringComparison.OrdinalIgnoreCase))
+                return "unsorted";
+
+            string? parentId = null;
+            string lastId = "unsorted";
+            var pathAcc = new List<string>();
+            foreach (var seg in segments)
+            {
+                pathAcc.Add(seg);
+                var id = Slugify(string.Join("-", pathAcc));
+                if (string.IsNullOrEmpty(id)) continue;
+                if (!colById.ContainsKey(id))
+                {
+                    var item = new CollectionItem
+                    {
+                        Id = id,
+                        Title = seg,
+                        ParentId = parentId,
+                        Icon = MakeCode(seg),
+                        Pill = pills[cols.Count % pills.Length],
+                        Description = seg,
+                    };
+                    cols.Add(item);
+                    colById[id] = item;
+                }
+                parentId = id;
+                lastId = id;
+            }
+            return lastId;
+        }
 
         var headers = rows[0].Select(h => h.Trim().ToLowerInvariant()).ToList();
         var list = new List<Bookmark>();
@@ -709,13 +758,25 @@ public static class Models
             if (string.IsNullOrWhiteSpace(url)) continue;
             var folder = Get("folder");
             if (string.IsNullOrEmpty(folder)) folder = Get("collection");
-            var colId = Regex.Replace(folder.ToLowerInvariant(), @"[^a-z0-9_-]+", "-").Trim('-');
-            if (string.IsNullOrEmpty(colId)) colId = "unsorted";
+            var colId = string.IsNullOrWhiteSpace(folder) ? "unsorted" : EnsureFolderChain(folder);
             var fav = Get("favorite").ToLowerInvariant() is "true" or "1" or "yes";
-            list.Add(MakeBookmark(url, title: Get("title"), excerpt: Get("excerpt"), note: Get("note"),
-                collectionId: colId, tags: ParseTagsCsv(Get("tags")), cover: Get("cover"), favorite: fav, created: Get("created")));
+            var bm = MakeBookmark(url, title: Get("title"), excerpt: Get("excerpt"), note: Get("note"),
+                collectionId: colId, tags: ParseTagsCsv(Get("tags")), cover: Get("cover"), favorite: fav, created: Get("created"));
+            var rawHl = Get("highlights");
+            if (!string.IsNullOrWhiteSpace(rawHl))
+            {
+                foreach (var hlLine in rawHl.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var cleanHl = hlLine.StartsWith("Highlight:", StringComparison.OrdinalIgnoreCase)
+                        ? hlLine["Highlight:".Length..].Trim()
+                        : hlLine;
+                    if (!string.IsNullOrWhiteSpace(cleanHl))
+                        bm.Highlights.Add(new BookmarkHighlight { Text = cleanHl });
+                }
+            }
+            list.Add(bm);
         }
-        return list;
+        return (list, cols);
     }
 
     public static List<Bookmark> ParseNetscapeHtml(string html)

@@ -739,6 +739,16 @@ public static class WebServer
                 if (!forceRefresh && cachedState is not null && (DateTimeOffset.UtcNow - cachedStateAt) < cacheTtl)
                     return cachedState;
                 using var store = OpenStore();
+                if (!forceRefresh && cachedState is not null)
+                {
+                    var localHead = cachedState["headSha"]?.GetValue<string>();
+                    var remoteHead = await store.TryGetHeadShaAsync(ct);
+                    if (!string.IsNullOrEmpty(localHead) && string.Equals(localHead, remoteHead, StringComparison.Ordinal))
+                    {
+                        cachedStateAt = DateTimeOffset.UtcNow;
+                        return cachedState;
+                    }
+                }
                 cachedState = await store.PullStateAsync(ct);
                 cachedStateAt = DateTimeOffset.UtcNow;
                 if (forceRefresh) { bookmarkCache.Clear(); snapshotCache.Clear(); }
@@ -1600,14 +1610,19 @@ public static class WebServer
             var lowerName = filename.ToLowerInvariant();
 
             using var store = OpenStore();
-            var knownCols = (await store.GetCollectionsAsync(ct)).Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var existingCollections = await store.GetCollectionsAsync(ct);
+            var knownCols = existingCollections.Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            List<CollectionItem>? updatedCollections = null;
 
             List<Bookmark> bms;
             string detectedFormat;
             if (lowerName.EndsWith(".csv"))
             {
                 detectedFormat = "RaindropCsv";
-                bms = Models.ParseRaindropCsv(content);
+                var (parsedBms, parsedCols) = Models.ParseRaindropCsvWithCollections(content, existingCollections);
+                bms = parsedBms;
+                if (parsedCols.Count > existingCollections.Count)
+                    updatedCollections = parsedCols;
             }
             else
             {
@@ -1625,25 +1640,56 @@ public static class WebServer
                 }
             }
 
+            // Skip duplicates already present in the vault by normalized URL (unless allowDuplicates=true)
+            bool allowDuplicates = body["allowDuplicates"]?.GetValue<bool>() == true;
+            int skippedDuplicates = 0;
+            if (!allowDuplicates && bms.Count > 0)
+            {
+                var existingUrls = (await store.GetIndexAsync(ct))
+                    .Where(i => !i.Trashed && !string.IsNullOrWhiteSpace(i.Url))
+                    .Select(i => Models.NormalizeUrl(i.Url))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var deduped = new List<Bookmark>(bms.Count);
+                foreach (var bm in bms)
+                {
+                    var norm = Models.NormalizeUrl(bm.Url);
+                    if (!string.IsNullOrEmpty(norm) && !existingUrls.Add(norm))
+                    {
+                        skippedDuplicates++;
+                        continue;
+                    }
+                    deduped.Add(bm);
+                }
+                bms = deduped;
+            }
+
             if (body["autoOrganize"]?.GetValue<bool>() == true && bms.Count > 0)
             {
                 var cfg = await store.GetConfigAsync(ct);
-                var cols = await store.GetCollectionsAsync(ct);
+                var cols = updatedCollections ?? existingCollections;
                 var allTags = (await store.GetIndexAsync(ct)).SelectMany(i => i.Tags).Distinct().ToList();
                 foreach (var bm in bms)
                 {
+                    var prevCol = bm.CollectionId;
                     var sugg = await AgentEngine.OrganizeBookmarkAsync(bm, cols, allTags, cfg, ct);
                     AgentEngine.ApplyOrganize(bm, sugg);
+                    if (!string.IsNullOrWhiteSpace(prevCol) && !prevCol.Equals("unsorted", StringComparison.OrdinalIgnoreCase))
+                        bm.CollectionId = prevCol;
                     if (sugg.Embedding is { Length: > 0 })
                         semanticIndex.Upsert(bm.Id, SemanticIndex.HashText(SemanticIndex.BuildEmbeddingText(bm)), sugg.Embedding);
                 }
             }
 
             var commit = bms.Count > 0
-                ? await store.SaveBookmarksAsync(bms, message: $"import({detectedFormat}): {bms.Count} items from {Path.GetFileName(filename)}", ct: ct)
+                ? await store.SaveBookmarksAsync(bms, collections: updatedCollections, message: $"import({detectedFormat}): {bms.Count} items from {Path.GetFileName(filename)}", ct: ct)
                 : null;
-            if (commit is not null) UpdateCachedItems(bms, commit.CommitSha);
-            return Results.Ok(new { imported = bms.Count, format = detectedFormat, commit });
+            if (commit is not null)
+            {
+                if (updatedCollections is not null && cachedState is not null)
+                    cachedState["collections"] = JsonSerializer.SerializeToNode(updatedCollections, JsonDefaults.Indented);
+                UpdateCachedItems(bms, commit.CommitSha);
+            }
+            return Results.Ok(new { imported = bms.Count, skippedDuplicates, collectionsCreated = updatedCollections is null ? 0 : updatedCollections.Count - existingCollections.Count, format = detectedFormat, commit });
         }));
 
         app.MapPost("/api/files/classify", async (HttpContext ctx, CancellationToken ct) => await HandleApiAsync(async () =>
