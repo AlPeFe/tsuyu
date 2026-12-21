@@ -48,7 +48,7 @@ No external database · Local disk or private GitHub repository · Zero-dependen
 | **Instant responses** | Saving, editing, and moving items respond in milliseconds from RAM while metadata fetching, thumbnails, CPU classification, and persistence run in a background FIFO queue with live SSE updates. |
 | **Notes with pasted images** | Create standalone Markdown notes from the top bar and paste screenshots (`Ctrl+V`), drag-and-drop files, or attach photos (up to 8 MB). The first image automatically becomes the card cover. |
 | **Social capture &amp; mobile sharing** | Extracts title, author, and cover from YouTube, X/Twitter, TikTok, and Instagram. Share directly from Android via the native app (`ACTION_SEND`) or install as a PWA. |
-| **CPU classification &amp; semantic search** | Optional `tsuyu-encoder` sidecar (Rust + ONNX Runtime + `tsuyu-e5-small` ES/EN/ZH/JA, **43 MB INT8**) classifies items into your collections in **~19 ms** and powers hybrid semantic search in **~6 ms** on CPU — no GPU, no Ollama, no Python server, and no external LLM APIs. |
+| **CPU classification &amp; semantic search** | Built-in `tsuyu-encoder` sidecar (Rust + ONNX Runtime + `tsuyu-e5-small` ES/EN/ZH/JA, **43 MB INT8**) toggled directly in the **Setup Wizard** or **Settings**: stays asleep at **~6 MB RAM** if disabled, auto-downloads verified (SHA-256) from GitHub Releases when enabled, classifies in **~19 ms**, searches semantically in **~6 ms**, and sleeps at **~16 MiB** after 5 min idle — zero GPU, zero Ollama, zero Python. |
 | **Web UI, Firefox, Android, CLI &amp; MCP** | Four views (`cards`, `list`, `headlines`, `moodboard`), light/dark theme (`Putty Stone` / `Anodized Charcoal`), Firefox MV3 extension, native Android app, CLI, and stdio MCP server. |
 
 ---
@@ -63,10 +63,10 @@ cd tsuyu
 docker compose up -d --build
 ```
 
-Open **[http://localhost:8765](http://localhost:8765)** and pick your storage backend in the first-run wizard:
+Open **[http://localhost:8765](http://localhost:8765)** and configure your instance in the first-run wizard:
 
-1. **Local disk**: initializes `/data/vault` inside your Docker volume and opens immediately.
-2. **Private GitHub repository**: signs in with GitHub Device Flow (no custom OAuth App needed) or a personal access token, selects or creates a private repo, and syncs automatically.
+1. **Storage backend**: pick **Local disk** (`/data/vault` inside your Docker volume) or **Private GitHub repository** (GitHub Device Flow or personal access token).
+2. **Optional CPU semantic encoder**: leave the checkbox enabled for automatic multilingual classification and hybrid semantic search (**43 MB** ONNX model downloaded automatically with SHA-256 verification from GitHub Releases), or uncheck it for rules-only mode (**~6 MB RAM** standby). You can toggle it anytime later in **Settings**.
 
 > **Exposing over LAN / Internet**  
 > If you publish port `8765` behind Cloudflare Tunnel, Caddy, or Nginx, set `TSUYU_API_KEY` (via environment or `.env`) to enforce `Authorization: Bearer <key>` on API and attachment requests.
@@ -78,22 +78,28 @@ Open **[http://localhost:8765](http://localhost:8765)** and pick your storage ba
 <table>
   <tr>
     <td width="50%">
-      <img src="landing/shots/shot-cards.png" alt="Cards view in Putty Stone light theme" />
-      <br /><sub><strong>Cards (Putty Stone)</strong> · Collections, type filters, and automatic covers</sub>
+      <img src="landing/shots/shot-cards.png" alt="Cards view with real webpage previews in Putty Stone light theme" />
+      <br /><sub><strong>Cards (Putty Stone)</strong> · Real webpage &amp; video previews, collections, and type filters</sub>
     </td>
     <td width="50%">
-      <img src="landing/shots/shot-moodboard.png" alt="Moodboard view in Anodized Charcoal dark theme" />
-      <br /><sub><strong>Moodboard (Anodized Charcoal)</strong> · High-density visual grid</sub>
+      <img src="landing/shots/shot-list.png" alt="List view with webpage thumbnails in Putty Stone light theme" />
+      <br /><sub><strong>List View (Putty Stone)</strong> · Compact rows with live webpage thumbnails, excerpts, and quick open</sub>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="landing/shots/shot-detail.png" alt="Note inspector with pasted image attachment" />
-      <br /><sub><strong>Note Inspector</strong> · Markdown notes, pasted images, and live previews</sub>
+      <img src="landing/shots/shot-moodboard.png" alt="Moodboard view in Anodized Charcoal dark theme" />
+      <br /><sub><strong>Moodboard (Anodized Charcoal)</strong> · High-density visual grid in dark mode</sub>
     </td>
     <td width="50%">
-      <img src="landing/shots/shot-wizard.png" alt="First-run storage setup wizard" />
-      <br /><sub><strong>First-Run Wizard</strong> · Choose local disk or private GitHub in the browser</sub>
+      <img src="landing/shots/shot-detail.png" alt="Detail inspector with webpage preview and Markdown note attachment" />
+      <br /><sub><strong>Detail Inspector</strong> · Webpage preview, editable metadata, Markdown notes, and pasted images</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="landing/shots/shot-wizard.png" alt="First-run setup wizard with storage backend and CPU semantic encoder toggle" width="72%" />
+      <br /><sub><strong>First-Run Wizard</strong> · Pick local disk or private GitHub and opt in/out of the 44 MB CPU semantic encoder</sub>
     </td>
   </tr>
 </table>
@@ -130,14 +136,10 @@ vault/
 
 Classification and semantic search in Tsuyu run **exclusively on CPU** — zero Ollama, zero external LLM providers, zero Python in production, and zero GPU requirements.
 
-By default, Tsuyu uses fast built-in heuristic rules. To enable multilingual zero-shot collection routing and hybrid semantic search (`ES + EN + ZH + JA`), start the optional `encoder` profile:
+`docker compose up -d --build` starts both `tsuyu` and `tsuyu-encoder` in **lazy standby mode** (`TSUYU_ENCODER_LAZY=true`, **~6 MB RAM** without downloading anything):
 
-```bash
-TSUYU_ENCODER_URL=http://tsuyu-encoder:8081 \
-docker compose --profile encoder up -d --build
-```
-
-- **Native Rust sidecar (`encoder/`)** running ONNX Runtime (`ort` + `tokenizers`) with **`tsuyu-e5-small-es-en-zh-ja-int8`** — a vocabulary-pruned (`250k → 52.6k`), INT8-quantized derivative of `intfloat/multilingual-e5-small` (**43.1 MB**, MIT license), reproducible in ~15 seconds via [`scripts/optimize-e5-small-4lang.py`](scripts/optimize-e5-small-4lang.py).
+- **Opt-in from the UI**: enable or disable it in the **First-Run Setup Wizard** or anytime in **Settings → CPU Semantic Classification &amp; Search** (with a one-click **Reindex** button).
+- **Verified download from GitHub Releases**: on first activation, `tsuyu-encoder` automatically downloads **`tsuyu-e5-small-es-en-zh-ja-int8`** (**43.1 MB** INT8, MIT license) from the [`model-e5-small-v1`](https://github.com/AlPeFe/tsuyu/releases/tag/model-e5-small-v1) GitHub Release and verifies pinned **SHA-256** checksums before loading (`TSUYU_ENCODER_HUB_REPO` is also supported for Hugging Face, or generate locally in ~15 s with [`scripts/optimize-e5-small-4lang.py`](scripts/optimize-e5-small-4lang.py)).
 - **Hybrid semantic search**: embeddings are stored locally in `/data/semantic-index.json` (never bloating `index.json` or Git commits) and fused with literal substring/tag matching in `GET /api/search` (`≈ sem` matches in the search bar).
 - **Low-RAM &amp; idle auto-unload**: `TSUYU_ENCODER_LOW_RAM=true` trims temporary load buffers and `TSUYU_ENCODER_IDLE_SECS=300` unloads the model after 5 minutes of inactivity, dropping container RAM to **~15–20 MiB** and reloading on demand in **~105 ms** with zero warm latency overhead.
 

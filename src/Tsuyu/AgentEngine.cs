@@ -24,7 +24,15 @@ public static class AgentEngine
         PooledConnectionLifetime = TimeSpan.FromMinutes(2),
     })
     {
-        Timeout = TimeSpan.FromSeconds(10),
+        Timeout = TimeSpan.FromSeconds(15),
+    };
+
+    private static readonly HttpClient WarmupHttp = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(120),
     };
 
     private static readonly Dictionary<string, (string[] Keywords, string[] Domains)> BuiltinSignals = new()
@@ -341,6 +349,37 @@ public static class AgentEngine
         return envUrl.TrimEnd('/');
     }
 
+    /// <summary>
+    /// Returns true only when the sidecar URL is configured AND the user has not disabled the CPU encoder
+    /// in vault settings (`agent.mode = "heuristic"` / `"off"` or `agent.enabled = false`).
+    /// </summary>
+    public static bool IsEncoderEnabled(JsonObject? config, string? envOverride = null)
+    {
+        if (string.IsNullOrEmpty(ResolveEncoderUrl(config, envOverride)))
+            return false;
+        if (config?["agent"] is not JsonObject agent)
+            return true;
+        if (agent["enabled"] is JsonValue ev && ev.TryGetValue<bool>(out var enabled) && !enabled)
+            return false;
+        var mode = (agent["mode"]?.GetValue<string>() ?? "encoder").Trim().ToLowerInvariant();
+        return mode is not ("heuristic" or "off" or "disabled");
+    }
+
+    public static async Task<bool> WarmupEncoderAsync(string encoderBaseUrl, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(encoderBaseUrl)) return false;
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{encoderBaseUrl.TrimEnd('/')}/warmup");
+            using var resp = await WarmupHttp.SendAsync(req, ct);
+            return resp.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static OrganizeSuggestion? ParseEncoderResponse(
         string? rawJson,
         Bookmark bm,
@@ -456,10 +495,9 @@ public static class AgentEngine
         Bookmark bm, IReadOnlyList<CollectionItem> collections, IReadOnlyCollection<string> existingTags, JsonObject config, CancellationToken ct = default)
     {
         var suggestion = HeuristicOrganize(bm, collections, existingTags, config);
-        var mode = (config["agent"]?["mode"]?.GetValue<string>() ?? "hybrid").ToLowerInvariant();
         var maxTags = config["agent"]?["maxSuggestedTags"]?.GetValue<int>() ?? 5;
 
-        if (mode is "encoder" or "hybrid")
+        if (IsEncoderEnabled(config))
         {
             var encoderUrl = ResolveEncoderUrl(config);
             if (!string.IsNullOrEmpty(encoderUrl))
@@ -684,7 +722,7 @@ public static class AgentEngine
     {
         var active = (await store.GetIndexAsync(ct)).Where(i => !i.Trashed).ToList();
         IReadOnlyDictionary<string, float>? semScores = null;
-        var encoderUrl = ResolveEncoderUrl(config);
+        var encoderUrl = IsEncoderEnabled(config) ? ResolveEncoderUrl(config) : null;
         if (semanticIndex is not null && !string.IsNullOrEmpty(encoderUrl) && !string.IsNullOrWhiteSpace(question))
         {
             await semanticIndex.IndexMissingAsync(encoderUrl, active, maxToEmbed: 32, ct);

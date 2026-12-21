@@ -1,9 +1,105 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub const DEFAULT_EMBEDDING_DIM: usize = 384;
+pub const DEFAULT_MODEL_BASE_URL: &str =
+    "https://github.com/AlPeFe/tsuyu/releases/download/model-e5-small-v1";
+
+/// Pinned SHA-256 checksums for the official `model-e5-small-v1` GitHub Release assets.
+pub const PINNED_RELEASE_SHA256: &[(&str, &str)] = &[
+    (
+        "model.onnx",
+        "22f9cac4f83d2b34e5e07b0bb71b7309fea7c9b5a9c23f962a7fa4731ec665bd",
+    ),
+    (
+        "tokenizer.json",
+        "6ffc5b6e8d4d7a41763bf7551ba09daa5bd3577774311ef844d34a86d50f6f05",
+    ),
+    (
+        "config.json",
+        "1b273b50e9a9f7db36e748ef704187fdd129a179783156b3b0e84d648cf523a3",
+    ),
+];
+
+pub fn is_valid_hub_repo(repo: &str) -> bool {
+    let mut parts = repo.split('/');
+    let Some(owner) = parts.next() else {
+        return false;
+    };
+    let Some(name) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some()
+        || owner.is_empty()
+        || name.is_empty()
+        || owner == "."
+        || owner == ".."
+        || name == "."
+        || name == ".."
+    {
+        return false;
+    }
+    let valid_part = |s: &str| {
+        s.len() <= 96
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    valid_part(owner) && valid_part(name)
+}
+
+pub fn is_valid_model_base_url(url: &str) -> bool {
+    let u = url.trim().trim_end_matches('/');
+    if u.len() > 512 || !u.starts_with("https://") {
+        return false;
+    }
+    if u.chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '@' | '\\'))
+    {
+        return false;
+    }
+    let rest = &u["https://".len()..];
+    let host = rest.split('/').next().unwrap_or("");
+    if host.is_empty()
+        || !host.contains('.')
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b':'))
+    {
+        return false;
+    }
+    !rest.split('/').any(|seg| seg == "..")
+}
+
+pub fn parse_sha256sums(content: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(raw_name) = parts.next() else {
+            continue;
+        };
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let clean_name = raw_name.trim_start_matches('*');
+        if let Some(base) = clean_name.rsplit('/').next()
+            && !base.is_empty()
+        {
+            map.insert(base.to_string(), hash.to_ascii_lowercase());
+        }
+    }
+    map
+}
 
 pub const CONTENT_KIND_PROTOTYPES: &[(&str, &str)] = &[
     ("receta", "Receta de cocina, ingredientes, platos, comida casera, cocinar, recipe, cooking, ingredients, 料理, レシピ, 食谱"),
@@ -281,5 +377,40 @@ mod tests {
     #[test]
     fn dot_product_computes_unit_cosine() {
         assert!((dot_product(&[0.6, 0.8], &[0.6, 0.8]) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn validates_model_base_urls_and_hub_repos() {
+        assert!(is_valid_model_base_url(DEFAULT_MODEL_BASE_URL));
+        assert!(is_valid_model_base_url("https://example.com/models/v1/"));
+        assert!(!is_valid_model_base_url("http://example.com/models/v1"));
+        assert!(!is_valid_model_base_url("file:///etc/passwd"));
+        assert!(!is_valid_model_base_url("https://example.com/a/../b"));
+        assert!(!is_valid_model_base_url("https://user@example.com/a"));
+        assert!(!is_valid_model_base_url("https://localhost/models"));
+
+        assert!(is_valid_hub_repo("AlPeFe/tsuyu-e5-small-es-en-zh-ja-int8"));
+        assert!(!is_valid_hub_repo("../etc"));
+        assert!(!is_valid_hub_repo("a/b/c"));
+    }
+
+    #[test]
+    fn parses_sha256sums_manifest() {
+        let manifest = "\
+22f9cac4f83d2b34e5e07b0bb71b7309fea7c9b5a9c23f962a7fa4731ec665bd  model.onnx
+6ffc5b6e8d4d7a41763bf7551ba09daa5bd3577774311ef844d34a86d50f6f05 *./tokenizer.json
+# comment
+short  ignored.bin
+";
+        let parsed = parse_sha256sums(manifest);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed.get("model.onnx").map(String::as_str),
+            Some("22f9cac4f83d2b34e5e07b0bb71b7309fea7c9b5a9c23f962a7fa4731ec665bd")
+        );
+        assert_eq!(
+            parsed.get("tokenizer.json").map(String::as_str),
+            Some("6ffc5b6e8d4d7a41763bf7551ba09daa5bd3577774311ef844d34a86d50f6f05")
+        );
     }
 }
