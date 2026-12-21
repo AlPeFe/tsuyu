@@ -256,15 +256,55 @@ public sealed class GitHubVaultStore : IVaultStore
     {
         var encoded = string.Join("/", path.TrimStart('/').Split('/').Select(Uri.EscapeDataString));
         var refParam = string.IsNullOrWhiteSpace(gitRef) ? Branch : gitRef;
-        try
+        var url = $"{ApiBase}/repos/{Owner}/{Repo}/contents/{encoded}?ref={Uri.EscapeDataString(refParam)}";
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        // Request raw bytes so GitHub serves files up to 100 MB directly (no 1 MB base64 cap, ~33% less traffic)
+        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github.raw"));
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+        req.Headers.UserAgent.ParseAdd("tsuyu/1.0 (.NET 10)");
+        req.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
+        req.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
+
+        HttpResponseMessage resp;
+        try { resp = await _http.SendAsync(req, ct); }
+        catch (Exception ex) { throw new TsuyuException($"Error de red conectando con GitHub API ({url}): {ex.Message}", ex); }
+
+        using (resp)
         {
-            var data = (await RequestAsync(HttpMethod.Get, $"/repos/{Owner}/{Repo}/contents/{encoded}?ref={Uri.EscapeDataString(refParam)}", ct: ct))!.AsObject();
-            var b64 = (data["content"]?.GetValue<string>() ?? "").Replace("\n", "").Replace("\r", "");
-            return (Convert.FromBase64String(b64), data["sha"]?.GetValue<string>());
-        }
-        catch (GitHubApiException ex) when (ex.Status == HttpStatusCode.NotFound)
-        {
-            return (null, null);
+            if (resp.StatusCode == HttpStatusCode.NotFound)
+                return (null, null);
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                var errBody = await resp.Content.ReadAsStringAsync(ct);
+                string msg = errBody;
+                try { msg = JsonNode.Parse(errBody)?["message"]?.GetValue<string>() ?? errBody; }
+                catch { }
+                throw new GitHubApiException(resp.StatusCode, msg);
+            }
+
+            var mediaType = resp.Content.Headers.ContentType?.MediaType ?? "";
+            var rawBytes = await resp.Content.ReadAsByteArrayAsync(ct);
+
+            // Backward-compatible fallback if a custom proxy/mock ignored Accept: raw and returned Contents JSON
+            if (mediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    if (JsonNode.Parse(rawBytes) is JsonObject jo
+                        && string.Equals(jo["encoding"]?.GetValue<string>(), "base64", StringComparison.OrdinalIgnoreCase)
+                        && jo["content"] is JsonValue cv
+                        && cv.TryGetValue<string>(out var b64Raw))
+                    {
+                        var b64 = b64Raw.Replace("\n", "").Replace("\r", "");
+                        return (Convert.FromBase64String(b64), jo["sha"]?.GetValue<string>());
+                    }
+                }
+                catch { }
+            }
+
+            var etag = resp.Headers.ETag?.Tag?.Trim('"');
+            return (rawBytes, etag);
         }
     }
 
@@ -305,44 +345,45 @@ public sealed class GitHubVaultStore : IVaultStore
         var baseTreeSha = headCommit["tree"]!["sha"]!.GetValue<string>();
 
         var touched = new List<string>();
-        var entryTasks = new List<Task<JsonObject>>();
+        var treeEntries = new JsonArray();
         foreach (var (rawPath, content) in files)
         {
             var cleanPath = rawPath.TrimStart('/');
             touched.Add(cleanPath);
             if (content is null)
             {
-                entryTasks.Add(Task.FromResult(new JsonObject { ["path"] = cleanPath, ["mode"] = "100644", ["type"] = "blob", ["sha"] = null }));
+                treeEntries.Add(new JsonObject { ["path"] = cleanPath, ["mode"] = "100644", ["type"] = "blob", ["sha"] = null });
             }
             else
             {
-                var c = content;
-                entryTasks.Add(Task.Run(async () =>
-                {
-                    var blob = (await RequestAsync(HttpMethod.Post, $"/repos/{Owner}/{Repo}/git/blobs", new { content = c, encoding = "utf-8" }, ct))!.AsObject();
-                    return new JsonObject { ["path"] = cleanPath, ["mode"] = "100644", ["type"] = "blob", ["sha"] = blob["sha"]!.GetValue<string>() };
-                }, ct));
+                // Inline UTF-8 content directly in the Git Tree payload (avoids N separate /git/blobs API calls)
+                treeEntries.Add(new JsonObject { ["path"] = cleanPath, ["mode"] = "100644", ["type"] = "blob", ["content"] = content });
             }
         }
 
-        if (binaryFiles is not null)
+        if (binaryFiles is not null && binaryFiles.Count > 0)
         {
+            using var blobGate = new SemaphoreSlim(6, 6);
+            var binTasks = new List<Task<JsonObject>>(binaryFiles.Count);
             foreach (var (rawPath, bytes) in binaryFiles)
             {
                 var cleanPath = rawPath.TrimStart('/');
                 touched.Add(cleanPath);
                 var b64 = Convert.ToBase64String(bytes);
-                entryTasks.Add(Task.Run(async () =>
+                binTasks.Add(Task.Run(async () =>
                 {
-                    var blob = (await RequestAsync(HttpMethod.Post, $"/repos/{Owner}/{Repo}/git/blobs", new { content = b64, encoding = "base64" }, ct))!.AsObject();
-                    return new JsonObject { ["path"] = cleanPath, ["mode"] = "100644", ["type"] = "blob", ["sha"] = blob["sha"]!.GetValue<string>() };
+                    await blobGate.WaitAsync(ct);
+                    try
+                    {
+                        var blob = (await RequestAsync(HttpMethod.Post, $"/repos/{Owner}/{Repo}/git/blobs", new { content = b64, encoding = "base64" }, ct))!.AsObject();
+                        return new JsonObject { ["path"] = cleanPath, ["mode"] = "100644", ["type"] = "blob", ["sha"] = blob["sha"]!.GetValue<string>() };
+                    }
+                    finally { blobGate.Release(); }
                 }, ct));
             }
+            foreach (var entry in await Task.WhenAll(binTasks))
+                treeEntries.Add(entry);
         }
-
-        var resolvedEntries = await Task.WhenAll(entryTasks);
-        var treeEntries = new JsonArray();
-        foreach (var entry in resolvedEntries) treeEntries.Add(entry);
 
         var newTree = (await RequestAsync(HttpMethod.Post, $"/repos/{Owner}/{Repo}/git/trees", new JsonObject
         {
@@ -434,6 +475,12 @@ public sealed class GitHubVaultStore : IVaultStore
     {
         var refNode = (await RequestAsync(HttpMethod.Get, $"/repos/{Owner}/{Repo}/git/ref/heads/{Uri.EscapeDataString(Branch)}", ct: ct))!.AsObject();
         return refNode["object"]!["sha"]!.GetValue<string>();
+    }
+
+    public async Task<string?> TryGetHeadShaAsync(CancellationToken ct = default)
+    {
+        try { return await GetHeadShaAsync(ct); }
+        catch { return null; }
     }
 
     public async Task<JsonObject> PullStateAsync(CancellationToken ct = default)

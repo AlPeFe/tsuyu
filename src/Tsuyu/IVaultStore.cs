@@ -13,6 +13,7 @@ public interface IVaultStore : IDisposable
     string StorageKind { get; }
 
     Task<JsonObject> InitVaultAsync(bool createIfMissing = true, CancellationToken ct = default);
+    Task<string?> TryGetHeadShaAsync(CancellationToken ct = default) => Task.FromResult<string?>(null);
     Task<JsonObject> PullStateAsync(CancellationToken ct = default);
     Task<JsonObject> GetConfigAsync(CancellationToken ct = default, string? gitRef = null);
     Task<CommitResult> SaveConfigAsync(JsonObject config, string message = "chore(config): update config", CancellationToken ct = default);
