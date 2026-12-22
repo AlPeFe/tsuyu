@@ -885,7 +885,7 @@ public static class WebServer
                         ? JsonSerializer.Deserialize<List<BookmarkIndexEntry>>(idxArr.ToJsonString(), JsonDefaults.Indented) ?? []
                         : new List<BookmarkIndexEntry>();
                     var existingEntry = !string.IsNullOrEmpty(normUrl)
-                        ? index.FirstOrDefault(i => !i.Trashed && !string.IsNullOrEmpty(i.Url) && Models.NormalizeUrl(i.Url).Equals(normUrl, StringComparison.OrdinalIgnoreCase))
+                        ? index.FirstOrDefault(i => !i.Trashed && !string.IsNullOrEmpty(i.Url) && Models.NormalizeUrl(i.Url).Equals(normUrl, StringComparison.Ordinal))
                         : null;
 
                     if (existingEntry is not null && !allowDup)
@@ -1094,7 +1094,7 @@ public static class WebServer
                 ? JsonSerializer.Deserialize<List<BookmarkIndexEntry>>(idxArr.ToJsonString(), JsonDefaults.Indented) ?? []
                 : await store.GetIndexAsync(ct);
             var existingEntry = !string.IsNullOrEmpty(normUrl)
-                ? index.FirstOrDefault(i => !i.Trashed && !string.IsNullOrEmpty(i.Url) && Models.NormalizeUrl(i.Url).Equals(normUrl, StringComparison.OrdinalIgnoreCase))
+                ? index.FirstOrDefault(i => !i.Trashed && !string.IsNullOrEmpty(i.Url) && Models.NormalizeUrl(i.Url).Equals(normUrl, StringComparison.Ordinal))
                 : null;
 
             Bookmark bm;
@@ -1648,7 +1648,7 @@ public static class WebServer
                 var existingUrls = (await store.GetIndexAsync(ct))
                     .Where(i => !i.Trashed && !string.IsNullOrWhiteSpace(i.Url))
                     .Select(i => Models.NormalizeUrl(i.Url))
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    .ToHashSet(StringComparer.Ordinal);
                 var deduped = new List<Bookmark>(bms.Count);
                 foreach (var bm in bms)
                 {

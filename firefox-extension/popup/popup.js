@@ -1,9 +1,9 @@
 import {
   captureTabThumbnail,
+  findExistingItem,
   formatSaveAck,
   getCachedState,
   getServerConfig,
-  normalizeUrl,
   organizeDraft,
   saveBookmark,
   syncState,
@@ -17,6 +17,8 @@ let mode = "link"; // "link" | "note"
 let pageMeta = {};
 let capturedThumb = null;
 let currentTab = null;
+let currentExisting = null;
+let userEdited = false;
 
 function setMsg(text, kind = "") {
   const el = $("pMsg");
@@ -38,7 +40,8 @@ function setMode(nextMode) {
     $("pNote").rows = 5;
     $("pNote").focus();
   } else {
-    $("pTitle").value = pageMeta.title || "";
+    $("savedBar").style.display = currentExisting ? "block" : "none";
+    $("pTitle").value = currentExisting?.title || pageMeta.title || "";
     $("pTitle").placeholder = "Título del enlace";
     $("pNote").rows = 3;
   }
@@ -82,6 +85,10 @@ async function init() {
   $("tabLink").onclick = () => setMode("link");
   $("tabNote").onclick = () => setMode("note");
   $("pNote").addEventListener("paste", handleNotePaste);
+  for (const id of ["pTitle", "pCol", "pNote", "pFav"]) {
+    $(id).addEventListener("input", () => { userEdited = true; });
+    $(id).addEventListener("change", () => { userEdited = true; });
+  }
 
   const srv = await getServerConfig();
   if (!srv.serverUrl) {
@@ -100,16 +107,32 @@ async function init() {
     if (prev && (cols || []).some((c) => c.id === prev)) $("pCol").value = prev;
   }
 
+  function applyExistingState(items, { overwriteFields = false } = {}) {
+    if (!pageMeta.url) return;
+    currentExisting = findExistingItem(items, pageMeta.url);
+    $("savedBar").style.display = mode === "link" && currentExisting ? "block" : "none";
+    if (currentTab?.id) {
+      ext.action.setBadgeText({ tabId: currentTab.id, text: currentExisting ? "OK" : "" });
+      if (currentExisting) ext.action.setBadgeBackgroundColor({ tabId: currentTab.id, color: "#2aa36b" });
+    }
+    if (overwriteFields && currentExisting && mode === "link") {
+      $("pTitle").value = currentExisting.title || pageMeta.title;
+      $("pCol").value = currentExisting.collectionId && currentExisting.collectionId !== "unsorted" ? currentExisting.collectionId : "";
+      $("pFav").checked = Boolean(currentExisting.favorite);
+    }
+  }
+
   let cache = await getCachedState();
   if (!cache.syncedAt) {
     setMsg("sincronizando…");
     try { cache = await syncState(); setMsg(""); }
     catch (err) { setMsg(`error: ${err.message}`, "err"); }
   } else {
-    // Silent background refresh so newly created/edited collections show up immediately
+    // Silent background refresh so newly created/edited collections & items show up immediately
     syncState().then((fresh) => {
       cache = fresh;
       renderCollectionSelect(fresh.collections);
+      applyExistingState(fresh.items, { overwriteFields: !userEdited });
     }).catch(() => {});
   }
 
@@ -123,7 +146,7 @@ async function init() {
   if (isHttp && tab?.id) {
     try {
       const m = await ext.tabs.sendMessage(tab.id, { type: "TSUYU_EXTRACT_META" });
-      if (m) pageMeta = { ...pageMeta, ...m };
+      if (m) pageMeta = { ...pageMeta, ...m, url: m.url || pageMeta.url };
     } catch {}
 
     capturedThumb = await captureTabThumbnail(tab.windowId);
@@ -139,14 +162,7 @@ async function init() {
     $("pTitle").value = pageMeta.title;
     if (pageMeta.selection) $("pNote").value = pageMeta.selection;
 
-    const norm = normalizeUrl(pageMeta.url);
-    const existing = (cache.items || []).find((i) => !i.trashed && normalizeUrl(i.url) === norm);
-    if (existing) {
-      $("savedBar").style.display = "block";
-      $("pTitle").value = existing.title || pageMeta.title;
-      $("pCol").value = existing.collectionId && existing.collectionId !== "unsorted" ? existing.collectionId : "";
-      $("pFav").checked = Boolean(existing.favorite);
-    }
+    applyExistingState(cache.items, { overwriteFields: true });
   } else {
     setMode("note");
   }
@@ -212,6 +228,7 @@ async function init() {
 
       const res = await saveBookmark(payload);
       if (mode === "link") {
+        currentExisting = res?.bookmark || currentExisting;
         $("savedBar").style.display = "block";
         if (currentTab?.id) {
           ext.action.setBadgeText({ tabId: currentTab.id, text: "OK" });

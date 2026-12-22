@@ -4,16 +4,37 @@
 
 const ext = typeof browser !== "undefined" ? browser : chrome;
 
+const TRACKING_PARAMS = new Set([
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "utm_term",
+  "utm_content",
+  "fbclid",
+  "gclid",
+  "ref",
+]);
+
 export function normalizeUrl(raw) {
   const url = (raw || "").trim();
   if (!url) return "";
   try {
     const u = new URL(url);
     if (u.pathname.length > 1 && u.pathname.endsWith("/")) u.pathname = u.pathname.slice(0, -1);
+    for (const key of [...u.searchParams.keys()]) {
+      if (TRACKING_PARAMS.has(key.toLowerCase())) u.searchParams.delete(key);
+    }
+    if (u.hash === "#") u.hash = "";
     return u.toString();
   } catch {
     return url;
   }
+}
+
+export function findExistingItem(items, url) {
+  const norm = normalizeUrl(url);
+  if (!norm) return null;
+  return (items || []).find((i) => !i.trashed && i.url && normalizeUrl(i.url) === norm) || null;
 }
 
 export async function getServerConfig() {
@@ -99,6 +120,17 @@ export async function saveBookmark(payload) {
     method: "POST",
     body,
   });
+  if (res?.bookmark) {
+    try {
+      const cache = await getCachedState();
+      const bm = res.bookmark;
+      const items = Array.isArray(cache.items) ? [...cache.items] : [];
+      const idx = items.findIndex((i) => i.id === bm.id);
+      if (idx >= 0) items[idx] = { ...items[idx], ...bm };
+      else items.unshift(bm);
+      await setCachedState({ ...cache, items });
+    } catch {}
+  }
   syncState().catch(() => {});
   return res;
 }

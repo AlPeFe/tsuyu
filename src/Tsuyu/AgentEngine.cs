@@ -585,7 +585,7 @@ public static class AgentEngine
         var active = (await store.GetIndexAsync(ct)).Where(i => !i.Trashed).ToList();
         var duplicates = active
             .Where(i => !string.IsNullOrWhiteSpace(i.Url))
-            .GroupBy(i => Models.NormalizeUrl(i.Url), StringComparer.OrdinalIgnoreCase)
+            .GroupBy(i => Models.NormalizeUrl(i.Url), StringComparer.Ordinal)
             .Where(g => g.Count() > 1)
             .ToList();
         var untagged = active.Where(i => i.Tags.Count == 0).ToList();

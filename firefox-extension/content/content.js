@@ -32,11 +32,93 @@
     return `# ${document.title}\n\n- **URL**: ${location.href}\n\n---\n\n${blocks.join("\n\n")}\n`;
   }
 
+  function extractYouTubeVideoId(rawUrl) {
+    if (!rawUrl) return null;
+    try {
+      const u = new URL(rawUrl, location.href);
+      const host = u.hostname.toLowerCase();
+      if (host === "youtu.be") {
+        const id = u.pathname.replace(/^\/+/, "").split("/")[0];
+        return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null;
+      }
+      if (host === "youtube.com" || host.endsWith(".youtube.com")) {
+        const v = u.searchParams.get("v");
+        if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+        const m = u.pathname.match(/^\/(?:shorts|live|embed)\/([a-zA-Z0-9_-]{11})(?:\/|$)/i);
+        if (m) return m[1];
+      }
+    } catch {}
+    return null;
+  }
+
+  function isYouTubeHost(hostname) {
+    const h = (hostname || "").toLowerCase();
+    return h === "youtube.com" || h.endsWith(".youtube.com") || h === "youtu.be";
+  }
+
+  function cleanYouTubeDocTitle(rawTitle) {
+    return (rawTitle || "")
+      .replace(/^\(\d+\)\s*/, "")
+      .replace(/\s*-\s*YouTube$/i, "")
+      .trim();
+  }
+
+  function isOgMetaStale() {
+    const ogUrl = getMeta(['meta[property="og:url"]']);
+    const isYt = isYouTubeHost(location.hostname);
+    if (isYt) {
+      const currentVid = extractYouTubeVideoId(location.href);
+      if (!ogUrl) return Boolean(currentVid);
+      const ogVid = extractYouTubeVideoId(ogUrl);
+      if (currentVid || ogVid) return currentVid !== ogVid;
+      try {
+        const a = new URL(ogUrl, location.href);
+        return a.pathname.replace(/\/+$/, "") !== location.pathname.replace(/\/+$/, "");
+      } catch {
+        return true;
+      }
+    }
+    if (!ogUrl) return false;
+    try {
+      const a = new URL(ogUrl, location.href);
+      if (a.origin !== location.origin) return false;
+      return a.pathname.replace(/\/+$/, "") !== location.pathname.replace(/\/+$/, "");
+    } catch {
+      return false;
+    }
+  }
+
   function extractPageMeta() {
-    const title = getMeta(['meta[property="og:title"]', 'meta[name="twitter:title"]']) || document.title || location.href;
-    const excerpt = getMeta(['meta[property="og:description"]', 'meta[name="twitter:description"]', 'meta[name="description"]']).slice(0, 400);
-    let cover = getMeta(['meta[property="og:image"]', 'meta[name="twitter:image"]']);
+    const isYt = isYouTubeHost(location.hostname);
+    const ytVid = isYt ? extractYouTubeVideoId(location.href) : null;
+    const staleOg = isOgMetaStale();
+
+    let title = "";
+    if (isYt && ytVid) {
+      const domTitle = document.querySelector(
+        "ytd-watch-metadata h1 yt-formatted-string, h1.ytd-watch-metadata, ytd-reel-video-renderer[is-active] h2"
+      )?.textContent?.trim();
+      title = domTitle || cleanYouTubeDocTitle(document.title) || (!staleOg ? getMeta(['meta[property="og:title"]', 'meta[name="twitter:title"]']) : "") || location.href;
+    } else if (staleOg) {
+      title = (isYt ? cleanYouTubeDocTitle(document.title) : document.title) || location.href;
+    } else {
+      title = getMeta(['meta[property="og:title"]', 'meta[name="twitter:title"]']) || document.title || location.href;
+    }
+
+    const excerpt = staleOg
+      ? ""
+      : getMeta(['meta[property="og:description"]', 'meta[name="twitter:description"]', 'meta[name="description"]']).slice(0, 400);
+
+    let cover = "";
+    if (isYt && ytVid) {
+      cover = staleOg
+        ? `https://i.ytimg.com/vi/${ytVid}/hqdefault.jpg`
+        : (getMeta(['meta[property="og:image"]', 'meta[name="twitter:image"]']) || `https://i.ytimg.com/vi/${ytVid}/hqdefault.jpg`);
+    } else if (!staleOg) {
+      cover = getMeta(['meta[property="og:image"]', 'meta[name="twitter:image"]']);
+    }
     if (cover) { try { cover = new URL(cover, location.href).toString(); } catch {} }
+
     let favicon = getMeta(['link[rel="icon"]', 'link[rel="shortcut icon"]', 'link[rel="apple-touch-icon"]']);
     if (favicon) { try { favicon = new URL(favicon, location.href).toString(); } catch {} }
     return {
