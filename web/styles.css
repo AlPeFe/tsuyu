@@ -687,7 +687,7 @@ button:disabled {
 /* 4 Raindrop view modes */
 .bm-grid.mode-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(275px, 100%), 1fr));
   gap: 12px;
 }
 
@@ -705,17 +705,29 @@ button:disabled {
 
 .bm-grid.mode-moodboard {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
   gap: 12px;
   align-items: start;
+}
+
+@media (max-width: 1080px) {
+  .workspace {
+    grid-template-columns: 220px 1fr;
+  }
+  .workspace.inspector-open {
+    grid-template-columns: 220px 1fr 330px;
+  }
 }
 
 @media (max-width: 860px) {
   .mobile-only {
     display: inline-flex;
   }
+  .subbar {
+    flex-wrap: wrap;
+  }
   .bm-grid.mode-moodboard {
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr));
   }
   .workspace,
   .workspace.inspector-open {
@@ -732,6 +744,12 @@ button:disabled {
     bottom: 0;
     width: min(280px, 84vw);
     z-index: 70;
+    background-color: var(--bg);
+    background-image:
+      linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+    background-size: 24px 24px;
+    overscroll-behavior: contain;
     box-shadow: 4px 0 24px rgba(0, 0, 0, 0.28);
   }
   .sidebar-backdrop.open {
@@ -747,6 +765,12 @@ button:disabled {
     z-index: 60;
     width: 100%;
     border-left: none;
+    background-color: var(--bg);
+    background-image:
+      linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+    background-size: 24px 24px;
+    overscroll-behavior: contain;
   }
 }
 
