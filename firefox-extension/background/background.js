@@ -2,7 +2,7 @@
  * tsuyu Background Script (Firefox MV3) — context menus, toolbar badge, and quick save.
  */
 
-import { captureTabThumbnail, getCachedState, normalizeUrl, saveBookmark, syncState } from "../lib/api-client.js";
+import { captureTabThumbnail, findExistingItem, getCachedState, saveBookmark, syncState } from "../lib/api-client.js";
 
 const ext = typeof browser !== "undefined" ? browser : chrome;
 
@@ -39,8 +39,18 @@ async function updateBadge(tabId, url) {
     return;
   }
   const cache = await getCachedState();
-  const norm = normalizeUrl(url);
-  const exists = (cache.items || []).some((i) => !i.trashed && normalizeUrl(i.url) === norm);
+  let liveUrl = url;
+  try {
+    const liveTab = await ext.tabs.get(tabId);
+    if (liveTab?.url) liveUrl = liveTab.url;
+  } catch {
+    return;
+  }
+  if (!liveUrl || !/^https?:\/\//i.test(liveUrl)) {
+    ext.action.setBadgeText({ tabId, text: "" });
+    return;
+  }
+  const exists = Boolean(findExistingItem(cache.items, liveUrl));
   ext.action.setBadgeText({ tabId, text: exists ? "OK" : "" });
   if (exists) ext.action.setBadgeBackgroundColor({ tabId, color: "#2aa36b" });
 }
@@ -53,7 +63,19 @@ ext.tabs.onActivated.addListener(async ({ tabId }) => {
 });
 
 ext.tabs.onUpdated.addListener((tabId, info, tab) => {
-  if (info.status === "complete" && tab?.url) updateBadge(tabId, tab.url).catch(() => {});
+  if (info.url || info.status === "complete") {
+    const targetUrl = info.url || tab?.url || "";
+    updateBadge(tabId, targetUrl).catch(() => {});
+  }
+});
+
+ext.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes.tsuyu_cache) return;
+  ext.tabs.query({ active: true }).then((tabs) => {
+    for (const t of tabs || []) {
+      if (t?.id) updateBadge(t.id, t.url).catch(() => {});
+    }
+  }).catch(() => {});
 });
 
 ext.contextMenus.onClicked.addListener(async (info, tab) => {

@@ -155,7 +155,7 @@ Classification and semantic search in Tsuyu run **exclusively on CPU** — zero 
 
 ## Clients: Firefox, Android &amp; PWA
 
-- **Firefox Extension (Manifest V3)** — [`firefox-extension/`](firefox-extension/) · [Download `.xpi`](https://tsuyuapp.alpefe.me/downloads/tsuyu-firefox-1.1.2.xpi)
+- **Firefox Extension (Manifest V3)** — [`firefox-extension/`](firefox-extension/) · [Download `.xpi`](https://tsuyuapp.alpefe.me/downloads/tsuyu-firefox-1.1.3.xpi)
   - Popup (`Alt+Shift+S`) with two modes (**Current Link** with viewport screenshot capture and **Quick Note** with `Ctrl+V` image pasting), context menus, and synced sidebar (`Alt+Shift+G`).
 - **Native Android App (Kotlin)** — [`android/`](android/README.md) · [Download APK](https://tsuyuapp.alpefe.me/downloads/tsuyu-android-1.0.1.apk)
   - Registers directly in Android's native **Share** sheet (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) for links (TikTok, Instagram, YouTube, X, Reddit, browsers), single or multiple photos (auto-resized under 8 MB), PDFs, and plain text, plus an optional 1-tap instant-share mode and embedded WebView.
